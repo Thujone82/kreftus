@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScore(t *testing.T) {
@@ -83,5 +84,29 @@ func TestParseKeyTab(t *testing.T) {
 	ev := parseKey('\t', bufio.NewReader(strings.NewReader("")))
 	if ev.kind != keyLabelMode {
 		t.Errorf("parseKey('\\t') = %+v, want kind=%v", ev, keyLabelMode)
+	}
+	evSpace := parseKey(' ', bufio.NewReader(strings.NewReader("")))
+	if evSpace.kind != keyPause {
+		t.Errorf("parseKey(' ') = %+v, want kind=%v", evSpace, keyPause)
+	}
+}
+
+func TestPauseExcludesTime(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	g := newGameState([]byte("RGBC"))
+	g.startTime = t0
+
+	g.pause(t0.Add(10 * time.Second))
+	// Double pause should be a no-op.
+	g.pause(t0.Add(30 * time.Second))
+	if got := g.elapsedAt(t0.Add(60 * time.Second)); got != 10*time.Second {
+		t.Errorf("elapsedAt while paused = %v, want 10s", got)
+	}
+
+	g.resume(t0.Add(60 * time.Second))
+	// Double resume should be a no-op.
+	g.resume(t0.Add(62 * time.Second))
+	if got := g.elapsedAt(t0.Add(65 * time.Second)); got != 15*time.Second {
+		t.Errorf("elapsedAt after resume = %v, want 15s", got)
 	}
 }

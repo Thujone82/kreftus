@@ -112,3 +112,68 @@ func TestLabelNumbersRender(t *testing.T) {
 		t.Errorf("contrast footer truncated or unexpected: %q", footerText)
 	}
 }
+
+func TestRenderPausedHidesBoard(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	g := newGameState([]byte("MCGB"))
+	g.startTime = t0
+	g.turns = []turnRecord{
+		{Guess: []byte("RRGG"), Exact: 1, Partial: 0},
+		{Guess: []byte("BBCC"), Exact: 0, Partial: 2},
+	}
+	g.current = []byte("RY")
+	g.pause(t0.Add(27 * time.Second))
+
+	for _, id := range themeOrder {
+		th := themeByID(id)
+		for _, labels := range []bool{false, true} {
+			for _, numbers := range []bool{false, true} {
+				st := defaultSettings()
+				st.Theme = id
+				st.Labels = labels
+				st.LabelNumbers = numbers
+				st.Stats = stats{Played: 8, Won: 5, Streak: 2}
+
+				c := renderPaused(g, st, th)
+				if c.w != boardW || c.h > 22 {
+					t.Errorf("theme=%s labels=%v numbers=%v paused size = %dx%d", id, labels, numbers, c.w, c.h)
+				}
+
+				var rows []string
+				for y := 0; y < c.h; y++ {
+					var row strings.Builder
+					for x := 0; x < c.w; x++ {
+						cl := c.cells[y][x]
+						row.WriteRune(cl.ch)
+						switch cl.ch {
+						case '⬤', th.Cover, th.EmptySlot, '▶':
+							t.Errorf("theme=%s paused cell (%d,%d) leaked glyph %q", id, x, y, cl.ch)
+						}
+						if y >= 3 && y <= 18 {
+							if cl.ch == th.ExactGlyph || cl.ch == th.PartialGlyph {
+								t.Errorf("theme=%s paused cell (%d,%d) leaked feedback glyph %q", id, x, y, cl.ch)
+							}
+							if th.Tiles || labels {
+								for pi, pcol := range th.Pegs {
+									if cl.bg == pcol {
+										t.Errorf("theme=%s paused cell (%d,%d) leaked peg bg color %d", id, x, y, pi)
+									}
+								}
+							}
+						}
+					}
+					rows = append(rows, row.String())
+				}
+				joined := strings.Join(rows, "\n")
+				if !strings.Contains(joined, "P A U S E D") {
+					t.Errorf("theme=%s paused screen missing P A U S E D", id)
+				}
+				for _, forbidden := range []string{"Turn", "CODE", "PEGS", "FEEDBACK", "Wins"} {
+					if strings.Contains(joined, forbidden) {
+						t.Errorf("theme=%s paused screen leaked %q", id, forbidden)
+					}
+				}
+			}
+		}
+	}
+}

@@ -34,7 +34,8 @@ Press **`T`** at any time (on the title screen, mid-game, or on the result overl
 
 - **Pegs**: `R` `G` `B` `C` `M` `Y` (case-insensitive) or number aliases `1` `2` `3` `4` `5` `6` (`1`=Red, `2`=Green, `3`=Blue, `4`=Cyan, `5`=Magenta, `6`=Yellow).
 - **Backspace**: Removes the last entered peg.
-- **Enter**: Starts the game from the title screen, submits a 4-peg guess, or starts a new game from the result overlay.
+- **Enter**: Starts the game from the title screen, submits a 4-peg guess, resumes from pause, or starts a new game from the result overlay.
+- **`Space`**: Pause/resume during gameplay. Hides the board and stops the clock (`Enter` also resumes).
 - **`T`**: Cycle theme live.
 - **`S`**: Toggle sound effects on/off.
 - **`L`**: Toggle peg labels on/off (` R ` tile mode vs `⬤` dot mode).

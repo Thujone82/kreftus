@@ -216,6 +216,9 @@ func (a *app) runGame(secret []byte) bool {
 	drawBoard := func() {
 		now := time.Now()
 		a.draw(func(th theme) *canvas {
+			if g.paused {
+				return renderPaused(g, a.st, th)
+			}
 			return renderBoard(g, a.st, th, now)
 		})
 	}
@@ -234,7 +237,19 @@ func (a *app) runGame(secret []byte) bool {
 				drawBoard()
 				continue
 			}
+			if g.paused {
+				if ev.kind == keyPause || ev.kind == keyEnter {
+					g.resume(time.Now())
+					a.snd.play(sndClick)
+					drawBoard()
+				}
+				continue
+			}
 			switch ev.kind {
+			case keyPause:
+				g.pause(time.Now())
+				a.snd.play(sndClick)
+				drawBoard()
 			case keyPeg:
 				if len(g.current) < codeLength {
 					g.current = append(g.current, ev.peg)

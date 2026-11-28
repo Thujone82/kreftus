@@ -249,7 +249,7 @@ func renderBoard(g *gameState, st settings, th theme, now time.Time) *canvas {
 	}
 
 	// Row 18: Status line.
-	statusText := "Enter 4 pegs, then Enter"
+	statusText := "Enter 4 pegs · Space pauses"
 	statusColor := th.Accent
 	if g.statusMsg != "" && now.Before(g.statusUntil) {
 		statusText = g.statusMsg
@@ -492,6 +492,26 @@ func renderTitleScreen(st settings, th theme, animTick int) *canvas {
 	c.textCentered(18, statLine, th.Dim, false)
 	c.textCentered(20, "Press Enter to start  ·  T to switch themes", th.Dim, false)
 
+	return c
+}
+
+func renderPaused(g *gameState, st settings, th theme) *canvas {
+	c := newCanvas(boardW, boardH, th.BG, th.FG)
+	c.box(0, 0, boardW, boxH, th.Box, th.Frame)
+	c.drawTitleText(1, 0, th)
+	c.hline(0, 2, boardW, th.Box.LT, th.Box.H, th.Box.RT, th.Frame)
+
+	c.textCentered(8, "P A U S E D", th.Accent, true)
+	c.textCentered(10, formatClock(g.elapsed()), th.FG, true)
+
+	const hint = "Space Resume  ·  Esc Quit"
+	px := (c.w - len([]rune(hint))) / 2
+	c.text(px, 13, "Space", th.Accent, true)
+	c.text(px+5, 13, " Resume  ·  ", th.Dim, false)
+	c.text(px+17, 13, "Esc", th.Accent, true)
+	c.text(px+20, 13, " Quit", th.Dim, false)
+
+	drawFooter(c, 20, st, th)
 	return c
 }
 

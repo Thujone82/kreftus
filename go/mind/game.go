@@ -41,6 +41,9 @@ type gameState struct {
 	current        []byte
 	startTime      time.Time
 	endTime        time.Time
+	paused         bool
+	pausedAt       time.Time
+	pausedTotal    time.Duration
 	won            bool
 	over           bool
 	revealedPegs   int
@@ -63,11 +66,40 @@ func newGameState(secret []byte) *gameState {
 	}
 }
 
-func (g *gameState) elapsed() time.Duration {
-	if g.over && !g.endTime.IsZero() {
-		return g.endTime.Sub(g.startTime)
+func (g *gameState) pause(now time.Time) {
+	if g.paused || g.over {
+		return
 	}
-	return time.Since(g.startTime)
+	g.paused = true
+	g.pausedAt = now
+}
+
+func (g *gameState) resume(now time.Time) {
+	if !g.paused {
+		return
+	}
+	if now.After(g.pausedAt) {
+		g.pausedTotal += now.Sub(g.pausedAt)
+	}
+	g.paused = false
+}
+
+func (g *gameState) elapsedAt(now time.Time) time.Duration {
+	end := now
+	if g.over && !g.endTime.IsZero() {
+		end = g.endTime
+	} else if g.paused {
+		end = g.pausedAt
+	}
+	d := end.Sub(g.startTime) - g.pausedTotal
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func (g *gameState) elapsed() time.Duration {
+	return g.elapsedAt(time.Now())
 }
 
 func generateSecret() []byte {

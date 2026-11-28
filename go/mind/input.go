@@ -19,6 +19,7 @@ const (
 	keySound
 	keyLabels
 	keyLabelMode
+	keyPause
 	keyNew
 	keyQuit
 )
@@ -104,6 +105,8 @@ func parseKey(r rune, reader *bufio.Reader) keyEvent {
 		return keyEvent{kind: keyLabels}
 	case '\t':
 		return keyEvent{kind: keyLabelMode}
+	case ' ':
+		return keyEvent{kind: keyPause}
 	case 'n', 'N':
 		return keyEvent{kind: keyNew}
 	case 'q', 'Q':
