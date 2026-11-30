@@ -16,6 +16,17 @@ function getRandomIntSeeded(seed, minIncl, maxExcl) {
 	return (toReturn === maxExcl) ? minIncl : toReturn;
 }
 
+  // Small deterministic PRNG (mulberry32) used for common-random-number batches.
+  function seededStream(a) {
+    a = a >>> 0;
+    return function() {
+      a = (a + 0x6D2B79F5) | 0;
+      var t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
   function createSimInstance() {
     var gameMock = {
       badGuys: {
@@ -3402,11 +3413,26 @@ function createRawAutoBattle(game, u2Mutations) {
       var ticks = 0;
       var totalFights = 0;
 
-      while (ab.sessionEnemiesKilled < maxKills && totalFights < maxFights && ticks < maxTicks) {
-        ab.battleTime += ab.frameTime;
-        ab.fight();
-        ticks++;
-        totalFights = ab.sessionEnemiesKilled + ab.sessionTrimpsKilled;
+      // Optional common-random-numbers mode: reseed Math.random at every fight
+      // boundary so two configs compared with the same seed face identical
+      // per-fight dice. This cancels most Monte Carlo noise in A/B deltas.
+      var seedBase = (typeof options.seed === 'number' && isFinite(options.seed)) ? (options.seed >>> 0) : null;
+      var origRandom = Math.random;
+      if (seedBase !== null) Math.random = seededStream(seedBase);
+
+      try {
+        while (ab.sessionEnemiesKilled < maxKills && totalFights < maxFights && ticks < maxTicks) {
+          ab.battleTime += ab.frameTime;
+          ab.fight();
+          ticks++;
+          var nowFights = ab.sessionEnemiesKilled + ab.sessionTrimpsKilled;
+          if (seedBase !== null && nowFights !== totalFights) {
+            Math.random = seededStream((seedBase + Math.imul(nowFights, 0x9E3779B1)) >>> 0);
+          }
+          totalFights = nowFights;
+        }
+      } finally {
+        if (seedBase !== null) Math.random = origRandom;
       }
 
       var dps = ab.getDustPs();
@@ -3594,9 +3620,15 @@ function createRawAutoBattle(game, u2Mutations) {
     evaluateUpgradeROI: function(sourceConfig, options) {
       options = options || {};
       var cfg = SASimEngine.normalizeConfig(sourceConfig);
-      var roiKills = options.maxKills || 30;
-      var roiFights = options.maxFights || Math.max(40, Math.round(roiKills * 1.5));
-      var baseline = SASimEngine.runBatch(cfg, { kills: roiKills, maxFights: roiFights });
+      // Every candidate is compared against the baseline with the same per-fight
+      // RNG seed (common random numbers). A +1 level usually moves dust/s by only
+      // a few percent, far below the run-to-run noise of an unseeded batch, so
+      // without this the deltas (and ranking) were dominated by noise.
+      var roiKills = Math.max(options.maxKills || 0, 600);
+      var roiFights = Math.max(options.maxFights || 0, Math.round(roiKills * 1.5));
+      var roiSeed = (typeof options.seed === 'number') ? options.seed : 0x5A17;
+      var roiOpts = { kills: roiKills, maxFights: roiFights, seed: roiSeed };
+      var baseline = SASimEngine.runBatch(cfg, roiOpts);
 
       var results = [];
       var keys = cfg.equipped && cfg.equipped.length ? cfg.equipped : Object.keys(cfg.items);
@@ -3607,7 +3639,7 @@ function createRawAutoBattle(game, u2Mutations) {
         var ringCfg = JSON.parse(JSON.stringify(cfg));
         ringCfg.ring.level++;
         ringCfg.rings.level = ringCfg.ring.level;
-        var ringSim = SASimEngine.runBatch(ringCfg, { kills: roiKills, maxFights: roiFights });
+        var ringSim = SASimEngine.runBatch(ringCfg, roiOpts);
         var ringDelta = ringSim.dustPs - baseline.dustPs;
         var ringFlipWin = baseline.kills === 0 && ringSim.kills > 0;
         var ringDeltaK = ringFlipWin
@@ -3650,7 +3682,7 @@ function createRawAutoBattle(game, u2Mutations) {
         }
         testCfg.items[k].level = curLv + 1;
 
-        var sim = SASimEngine.runBatch(testCfg, { kills: roiKills, maxFights: roiFights });
+        var sim = SASimEngine.runBatch(testCfg, roiOpts);
         var delta = sim.dustPs - baseline.dustPs;
         var flipWin = baseline.kills === 0 && sim.kills > 0;
         var deltaK = flipWin
