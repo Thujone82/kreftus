@@ -3616,21 +3616,56 @@ function createRawAutoBattle(game, u2Mutations) {
       return results;
     },
 
-    // Upgrade Sensitivity / ROI Evaluator
+    // Upgrade Sensitivity / ROI Evaluator (Two-stage Common Random Numbers)
     evaluateUpgradeROI: function(sourceConfig, options) {
       options = options || {};
       var cfg = SASimEngine.normalizeConfig(sourceConfig);
-      // Every candidate is compared against the baseline with the same per-fight
-      // RNG seed (common random numbers). A +1 level usually moves dust/s by only
-      // a few percent, far below the run-to-run noise of an unseeded batch, so
-      // without this the deltas (and ranking) were dominated by noise.
-      var roiKills = Math.max(options.maxKills || 0, 600);
-      var roiFights = Math.max(options.maxFights || 0, Math.round(roiKills * 1.5));
+      // Stage 1: Fast CRN screen across all candidates. Shared per-fight RNG seed
+      // cancels Monte Carlo noise so small +1 level deltas rank cleanly without
+      // running 600 kills on every limb.
+      var screenKills = Math.max(options.maxKills || 0, 50);
+      var screenFights = Math.max(options.maxFights || 0, Math.round(screenKills * 1.5));
       var roiSeed = (typeof options.seed === 'number') ? options.seed : 0x5A17;
-      var roiOpts = { kills: roiKills, maxFights: roiFights, seed: roiSeed };
-      var baseline = SASimEngine.runBatch(cfg, roiOpts);
+      var screenOpts = { kills: screenKills, maxFights: screenFights, seed: roiSeed };
+      var baseline = SASimEngine.runBatch(cfg, screenOpts);
 
-      var results = [];
+      function scoreCandidate(entry, candCfg, baseSim, runOpts) {
+        var sim = SASimEngine.runBatch(candCfg, runOpts);
+        var delta = sim.dustPs - baseSim.dustPs;
+        var flipWin = baseSim.kills === 0 && sim.kills > 0;
+        var deltaK = flipWin
+          ? Infinity
+          : ((baseSim.secPerKill > 0 && sim.secPerKill > 0) ? Math.max(0, baseSim.secPerKill - sim.secPerKill) : 0);
+        var costInDust = entry.shards ? (entry.cost * 1e9) : entry.cost;
+        entry.baselineDustPs = baseSim.dustPs;
+        entry.newDustPs = sim.dustPs;
+        entry.deltaDustPs = delta;
+        entry.baselineWinRate = baseSim.winRate;
+        entry.newWinRate = sim.winRate;
+        entry.flippedToWin = flipWin;
+        entry.baselineSecPerKill = baseSim.secPerKill;
+        entry.newSecPerKill = sim.secPerKill;
+        entry.deltaSecPerKill = deltaK;
+        entry.paybackSec = (delta > 0 && costInDust > 0) ? (costInDust / delta) : (delta > 0 ? 0 : Infinity);
+        entry.pctGain = baseSim.dustPs > 0 ? ((delta / baseSim.dustPs) * 100) : 0;
+        return entry;
+      }
+
+      function sortByROI(arr) {
+        arr.sort(function(a, b) {
+          var aFinite = a.paybackSec != null && isFinite(a.paybackSec) && a.paybackSec > 0;
+          var bFinite = b.paybackSec != null && isFinite(b.paybackSec) && b.paybackSec > 0;
+          if (aFinite && bFinite) {
+            if (Math.abs(a.paybackSec - b.paybackSec) > 0.001) return a.paybackSec - b.paybackSec;
+            return b.deltaDustPs - a.deltaDustPs;
+          }
+          if (aFinite) return -1;
+          if (bFinite) return 1;
+          return b.deltaDustPs - a.deltaDustPs;
+        });
+      }
+
+      var candidates = [];
       var keys = cfg.equipped && cfg.equipped.length ? cfg.equipped : Object.keys(cfg.items);
 
       // 1. Test ring upgrade when The Ring is unlocked
@@ -3639,31 +3674,17 @@ function createRawAutoBattle(game, u2Mutations) {
         var ringCfg = JSON.parse(JSON.stringify(cfg));
         ringCfg.ring.level++;
         ringCfg.rings.level = ringCfg.ring.level;
-        var ringSim = SASimEngine.runBatch(ringCfg, roiOpts);
-        var ringDelta = ringSim.dustPs - baseline.dustPs;
-        var ringFlipWin = baseline.kills === 0 && ringSim.kills > 0;
-        var ringDeltaK = ringFlipWin
-          ? Infinity
-          : ((baseline.secPerKill > 0 && ringSim.secPerKill > 0) ? Math.max(0, baseline.secPerKill - ringSim.secPerKill) : 0);
-        results.push({
-          type: 'ring',
-          key: 'ring',
-          label: 'The Ring Lv ' + cfg.ring.level + ' → ' + (cfg.ring.level + 1),
-          cost: Math.ceil(15 * Math.pow(2, cfg.ring.level)),
-          shards: true,
-          currentLevel: cfg.ring.level,
-          nextLevel: cfg.ring.level + 1,
-          baselineDustPs: baseline.dustPs,
-          newDustPs: ringSim.dustPs,
-          deltaDustPs: ringDelta,
-          baselineWinRate: baseline.winRate,
-          newWinRate: ringSim.winRate,
-          flippedToWin: ringFlipWin,
-          baselineSecPerKill: baseline.secPerKill,
-          newSecPerKill: ringSim.secPerKill,
-          deltaSecPerKill: ringDeltaK,
-          paybackSec: ringDelta > 0 ? ((Math.ceil(15 * Math.pow(2, cfg.ring.level)) * 1e9) / ringDelta) : Infinity,
-          pctGain: baseline.dustPs > 0 ? ((ringDelta / baseline.dustPs) * 100) : 0
+        candidates.push({
+          entry: {
+            type: 'ring',
+            key: 'ring',
+            label: 'The Ring Lv ' + cfg.ring.level + ' → ' + (cfg.ring.level + 1),
+            cost: Math.ceil(15 * Math.pow(2, cfg.ring.level)),
+            shards: true,
+            currentLevel: cfg.ring.level,
+            nextLevel: cfg.ring.level + 1
+          },
+          cfg: ringCfg
         });
       }
 
@@ -3682,14 +3703,7 @@ function createRawAutoBattle(game, u2Mutations) {
         }
         testCfg.items[k].level = curLv + 1;
 
-        var sim = SASimEngine.runBatch(testCfg, roiOpts);
-        var delta = sim.dustPs - baseline.dustPs;
-        var flipWin = baseline.kills === 0 && sim.kills > 0;
-        var deltaK = flipWin
-          ? Infinity
-          : ((baseline.secPerKill > 0 && sim.secPerKill > 0) ? Math.max(0, baseline.secPerKill - sim.secPerKill) : 0);
         var label = (typeof itemName === 'function' ? itemName(k) : k.replace(/_/g, ' ')) + ' Lv ' + curLv + ' → ' + (curLv + 1);
-
         var itemCost = 0;
         var itemIsShard = false;
         if (typeof SA_DATA !== 'undefined' && SA_DATA.items && SA_DATA.items[k]) {
@@ -3705,43 +3719,62 @@ function createRawAutoBattle(game, u2Mutations) {
           }
         }
 
-        var costInDust = itemIsShard ? (itemCost * 1e9) : itemCost;
-        var itemPaybackSec = (delta > 0 && costInDust > 0) ? (costInDust / delta) : (delta > 0 ? 0 : Infinity);
-
-        results.push({
-          type: 'item',
-          key: k,
-          label: label,
-          cost: itemCost,
-          shards: itemIsShard,
-          currentLevel: curLv,
-          nextLevel: curLv + 1,
-          baselineDustPs: baseline.dustPs,
-          newDustPs: sim.dustPs,
-          deltaDustPs: delta,
-          baselineWinRate: baseline.winRate,
-          newWinRate: sim.winRate,
-          flippedToWin: flipWin,
-          baselineSecPerKill: baseline.secPerKill,
-          newSecPerKill: sim.secPerKill,
-          deltaSecPerKill: deltaK,
-          paybackSec: itemPaybackSec,
-          pctGain: baseline.dustPs > 0 ? ((delta / baseline.dustPs) * 100) : 0
+        candidates.push({
+          entry: {
+            type: 'item',
+            key: k,
+            label: label,
+            cost: itemCost,
+            shards: itemIsShard,
+            currentLevel: curLv,
+            nextLevel: curLv + 1
+          },
+          cfg: testCfg
         });
       }
 
-      // Sort by ROI payback (shortest payback time first, with non-positive gains at end)
-      results.sort(function(a, b) {
-        var aFinite = a.paybackSec != null && isFinite(a.paybackSec) && a.paybackSec > 0;
-        var bFinite = b.paybackSec != null && isFinite(b.paybackSec) && b.paybackSec > 0;
-        if (aFinite && bFinite) {
-          if (Math.abs(a.paybackSec - b.paybackSec) > 0.001) return a.paybackSec - b.paybackSec;
-          return b.deltaDustPs - a.deltaDustPs;
+      var cfgByKey = {};
+      var results = [];
+      for (var ci = 0; ci < candidates.length; ci++) {
+        var c = candidates[ci];
+        cfgByKey[c.entry.key] = c.cfg;
+        results.push(scoreCandidate(c.entry, c.cfg, baseline, screenOpts));
+      }
+      sortByROI(results);
+
+      // Stage 2: Confirm top finalists at higher kill count (CRN) to lock in #1
+      if (!options.skipConfirm && results.length > 1) {
+        var finalists = [];
+        var seenFin = {};
+        for (var fi = 0; fi < Math.min(3, results.length); fi++) {
+          finalists.push(results[fi]);
+          seenFin[results[fi].key] = true;
         }
-        if (aFinite) return -1;
-        if (bFinite) return 1;
-        return b.deltaDustPs - a.deltaDustPs;
-      });
+        // Also include fastest push-time improvement candidate if not already a finalist
+        var bestPush = null;
+        for (var pi = 0; pi < results.length; pi++) {
+          var r = results[pi];
+          if (r.deltaSecPerKill > 0 && (!bestPush || r.deltaSecPerKill > bestPush.deltaSecPerKill)) {
+            bestPush = r;
+          }
+        }
+        if (bestPush && !seenFin[bestPush.key] && finalists.length < 4) {
+          finalists.push(bestPush);
+          seenFin[bestPush.key] = true;
+        }
+        if (finalists.length > 0) {
+          var confirmKills = Math.max(screenKills * 4, 240);
+          var confirmFights = Math.max(screenFights * 4, Math.round(confirmKills * 1.5));
+          var confirmTicks = Math.max(confirmKills * 120, 200000);
+          var confirmOpts = { kills: confirmKills, maxFights: confirmFights, ticks: confirmTicks, seed: roiSeed };
+          var confirmBase = SASimEngine.runBatch(cfg, confirmOpts);
+          for (var ui = 0; ui < finalists.length; ui++) {
+            scoreCandidate(finalists[ui], cfgByKey[finalists[ui].key], confirmBase, confirmOpts);
+          }
+          sortByROI(results);
+        }
+      }
+
       return results;
     },
 
