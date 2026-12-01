@@ -26,6 +26,7 @@ Lightweight desktop widget host that brings iOS [Scriptable](https://docs.script
    - **CORS-free `Request`** proxied through Go's `net/http`.
    - **Sandboxed Synchronous `FileManager`** (`local()` / `iCloud()`) persisted to disk.
    - **DPAPI-encrypted `Keychain`** on Windows.
+   - **Native Local Windows Telemetry (`System.metrics()`)**: live CPU %, physical RAM, system drive usage, 64-bit network RX/TX bandwidth & link speed, uptime, battery status, and rolling activity history — showcased out of the box in the bundled `hello-scripted.js` monitor widget.
    - Supports all size formats: `small`, `medium`, `large`, `extraLarge`, `extraLargePortrait`, `accessoryRectangular`, `accessoryCircular`, and `accessoryInline`.
 
 4. **Portable Storage**

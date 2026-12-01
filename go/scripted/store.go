@@ -114,60 +114,667 @@ func (s *Store) ensureStarterScript() {
 	_ = os.WriteFile(filepath.Join(s.ScriptsDir(), "hello-scripted.js"), []byte(sample), 0o644)
 }
 
-const starterClockScript = `// Starter Scripted Widget: Digital Clock & System Info
-// Edit this script or import any iOS Scriptable (.js) widget script!
+const starterClockScript = `// Starter Scripted Widget: Local Windows System Monitor & Clock
+// Displays live Clock, CPU, RAM, and Network Bandwidth radial gauges using Scripted's System.metrics() API.
+// Adapts automatically to Small, Medium, Large, Extra Large, and Extra Large Portrait widget sizes.
 
-const w = new ListWidget();
-const grad = new LinearGradient();
-grad.colors = [new Color("#0f172a"), new Color("#1e1b4b")];
-grad.locations = [0, 1];
-grad.startPoint = new Point(0, 0);
-grad.endPoint = new Point(1, 1);
-w.backgroundGradient = grad;
-w.setPadding(14, 16, 14, 16);
-w.refreshAfterDate = new Date(Date.now() + 60 * 1000);
+const THEME = {
+  bgTop: new Color("#0b1120"),
+  bgMid: new Color("#0f172a"),
+  bgBottom: new Color("#162033"),
+  track: new Color("#334155", 0.72),
+  text: new Color("#f8fafc"),
+  muted: new Color("#94a3b8"),
+  dim: new Color("#64748b"),
+  cyan: new Color("#38bdf8"),
+  blue: new Color("#60a5fa"),
+  green: new Color("#4ade80"),
+  yellow: new Color("#facc15"),
+  red: new Color("#f87171"),
+  purple: new Color("#c084fc"),
+};
 
-const hdr = w.addStack();
-hdr.layoutHorizontally();
-hdr.centerAlignContent();
-const sym = SFSymbol.named("sparkles");
-if (sym) {
-  sym.applyFont(Font.semiboldSystemFont(13));
-  const icon = hdr.addImage(sym.image);
-  icon.imageSize = new Size(14, 14);
-  icon.tintColor = new Color("#38bdf8");
-  hdr.addSpacer(6);
+function pctColor(pct, lowColor) {
+  if (pct >= 88) return THEME.red;
+  if (pct >= 70) return THEME.yellow;
+  return lowColor || THEME.green;
 }
-const title = hdr.addText("SCRIPTED");
-title.font = Font.boldSystemFont(11);
-title.textColor = new Color("#38bdf8");
-hdr.addSpacer();
-const fam = hdr.addText((config.widgetFamily || "medium").toUpperCase());
-fam.font = Font.boldMonospacedSystemFont(9);
-fam.textColor = new Color("#94a3b8");
 
-w.addSpacer();
+function fmtBytes(bytes) {
+  let v = Number(bytes) || 0;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return i === 0 ? Math.round(v) + " B" : v.toFixed(v >= 100 ? 0 : 1) + " " + units[i];
+}
 
-const now = new Date();
-const timeEl = w.addDate(now);
-timeEl.applyTimeStyle();
-timeEl.font = Font.boldMonospacedSystemFont(config.widgetFamily === "small" ? 26 : 34);
-timeEl.textColor = new Color("#f8fafc");
-timeEl.lineLimit = 1;
-timeEl.minimumScaleFactor = 0.7;
+function fmtBytesCompact(bytes) {
+  let v = Number(bytes) || 0;
+  const units = ["B", "K", "M", "G", "T"];
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return i === 0 ? Math.round(v) + "B" : v.toFixed(v >= 10 ? 0 : 1) + units[i];
+}
 
-const dateEl = w.addDate(now);
-dateEl.applyDateStyle();
-dateEl.font = Font.mediumSystemFont(12);
-dateEl.textColor = new Color("#94a3b8");
+function fmtRate(bps) {
+  let v = Number(bps) || 0;
+  if (v < 1024) return Math.round(v) + " B/s";
+  if (v < 1024 * 1024) return (v / 1024).toFixed(v >= 100 * 1024 ? 0 : 1) + " KB/s";
+  if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(v >= 100 * 1024 * 1024 ? 0 : 1) + " MB/s";
+  return (v / (1024 * 1024 * 1024)).toFixed(2) + " GB/s";
+}
 
-w.addSpacer();
+function fmtRateGauge(bps) {
+  let v = Number(bps) || 0;
+  if (v < 1024) return { val: String(Math.round(v)), unit: "B/s" };
+  if (v < 1024 * 1024) return { val: (v / 1024).toFixed(v >= 100 * 1024 ? 0 : 1), unit: "KB/s" };
+  if (v < 1024 * 1024 * 1024) return { val: (v / (1024 * 1024)).toFixed(v >= 10 * 1024 * 1024 ? 0 : 1), unit: "MB/s" };
+  return { val: (v / (1024 * 1024 * 1024)).toFixed(1), unit: "GB/s" };
+}
 
-const foot = w.addText(args.widgetParameter ? ("Param: " + args.widgetParameter) : "Right-click to edit, resize, or import scripts");
-foot.font = Font.regularSystemFont(10);
-foot.textColor = new Color("#64748b");
-foot.lineLimit = 1;
-foot.minimumScaleFactor = 0.8;
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return d + "d " + h + "h";
+  if (h > 0) return h + "h " + m + "m";
+  return m + "m";
+}
+
+// Smooth logarithmic percentage (1 KB/s -> ~15%, 100 KB/s -> ~40%, 1 MB/s -> ~60%, 10 MB/s -> ~80%, 100+ MB/s -> 100%)
+function netGaugePct(bps) {
+  const v = Math.max(0, Number(bps) || 0);
+  if (v < 64) return 0;
+  const pct = (Math.log10(v / 128) / Math.log10((125 * 1024 * 1024) / 128)) * 100;
+  return Math.max(4, Math.min(100, pct));
+}
+
+function makeArcPath(cx, cy, r, startDeg, endDeg, steps) {
+  const p = new Path();
+  const n = Math.max(8, steps || 44);
+  for (let i = 0; i <= n; i++) {
+    const rad = ((startDeg + ((endDeg - startDeg) * i) / n) * Math.PI) / 180;
+    const x = cx + Math.cos(rad) * r;
+    const y = cy + Math.sin(rad) * r;
+    if (i === 0) p.move(new Point(x, y));
+    else p.addLine(new Point(x, y));
+  }
+  return p;
+}
+
+function drawRadialGauge(opts) {
+  const size = opts.size || 78;
+  const stroke = opts.stroke || 7;
+  const pct = Math.max(0, Math.min(100, Number(opts.pct) || 0));
+  const accent = opts.color || THEME.cyan;
+  const startDeg = 140;
+  const sweepDeg = 260;
+
+  const ctx = new DrawContext();
+  ctx.size = new Size(size, size);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+
+  const cx = size / 2;
+  const cy = size / 2 + size * 0.03;
+  const r = (size - stroke * 2 - 4) / 2;
+
+  // Background track arc
+  ctx.addPath(makeArcPath(cx, cy, r, startDeg, startDeg + sweepDeg, 48));
+  ctx.setStrokeColor(THEME.track);
+  ctx.setLineWidth(stroke);
+  ctx.strokePath();
+
+  // Active value arc + subtle glow halo
+  if (pct > 0.5) {
+    const endDeg = startDeg + (sweepDeg * pct) / 100;
+    const arc = makeArcPath(cx, cy, r, startDeg, endDeg, Math.max(10, Math.round((pct / 100) * 48)));
+    ctx.addPath(arc);
+    ctx.setStrokeColor(new Color("#" + accent.hex, 0.24));
+    ctx.setLineWidth(stroke + 4);
+    ctx.strokePath();
+
+    ctx.addPath(arc);
+    ctx.setStrokeColor(accent);
+    ctx.setLineWidth(stroke);
+    ctx.strokePath();
+  }
+
+  // Center primary value
+  const valFontSize = opts.valFont || Math.round(size * 0.22);
+  const valY = opts.unitText ? (cy - valFontSize * 0.92) : (cy - valFontSize * 0.68);
+  ctx.setFont(Font.boldMonospacedSystemFont(valFontSize));
+  ctx.setTextColor(THEME.text);
+  ctx.setTextAlignedCenter();
+  ctx.drawTextInRect(String(opts.valueText || "0%"), new Rect(4, valY, size - 8, valFontSize + 4));
+
+  // Optional unit line under value
+  if (opts.unitText) {
+    const uSize = Math.max(6.5, Math.round(size * 0.105));
+    ctx.setFont(Font.mediumMonospacedSystemFont(uSize));
+    ctx.setTextColor(accent);
+    ctx.setTextAlignedCenter();
+    ctx.drawTextInRect(String(opts.unitText), new Rect(4, valY + valFontSize + 1, size - 8, uSize + 3));
+  }
+
+  // Bottom title nestled inside open arc gap
+  const lblSize = Math.max(8, Math.round(size * 0.125));
+  ctx.setFont(Font.boldSystemFont(lblSize));
+  ctx.setTextColor(THEME.muted);
+  ctx.setTextAlignedCenter();
+  ctx.drawTextInRect(String(opts.title || ""), new Rect(4, size - lblSize - 2, size - 8, lblSize + 2));
+
+  return ctx.getImage();
+}
+
+function drawBar(pct, width, height, fillColor) {
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+
+  const r = height / 2;
+  const tr = new Path();
+  tr.addRoundedRect(new Rect(0, 0, width, height), r, r);
+  ctx.addPath(tr);
+  ctx.setFillColor(THEME.track);
+  ctx.fillPath();
+
+  if (clamped > 0) {
+    const fw = Math.min(width, Math.max(height, (clamped / 100) * width));
+    const fb = new Path();
+    fb.addRoundedRect(new Rect(0, 0, fw, height), r, r);
+    ctx.addPath(fb);
+    ctx.setFillColor(fillColor || pctColor(clamped));
+    ctx.fillPath();
+  }
+  return ctx.getImage();
+}
+
+function drawHistoryBars(values, maxCap, width, height, colorFn) {
+  const items = Array.isArray(values) && values.length > 0 ? values.slice(-24) : [];
+  const ctx = new DrawContext();
+  ctx.size = new Size(width, height);
+  ctx.opaque = false;
+  ctx.respectScreenScale = true;
+
+  const base = new Path();
+  base.addRoundedRect(new Rect(0, height - 1.5, width, 1.5), 0.75, 0.75);
+  ctx.addPath(base);
+  ctx.setFillColor(THEME.track);
+  ctx.fillPath();
+
+  if (items.length === 0) return ctx.getImage();
+  const mx = maxCap > 0 ? maxCap : Math.max(1024, ...items);
+  const n = items.length;
+  const gap = 2;
+  const barW = Math.max(2, (width - gap * (n - 1)) / n);
+  const r = Math.min(2, barW / 2);
+  const maxH = height - 3;
+
+  for (let i = 0; i < n; i++) {
+    const v = Math.max(0, Number(items[i]) || 0);
+    const h = Math.max(2, Math.min(1, v / mx) * maxH);
+    const p = new Path();
+    p.addRoundedRect(new Rect(i * (barW + gap), height - 2 - h, barW, h), r, r);
+    ctx.addPath(p);
+    ctx.setFillColor(colorFn(v));
+    ctx.fillPath();
+  }
+  return ctx.getImage();
+}
+
+function addSymbol(stack, name, size, color) {
+  const sym = SFSymbol.named(name);
+  if (!sym) return null;
+  sym.applyFont(Font.semiboldSystemFont(size));
+  const img = stack.addImage(sym.image);
+  img.imageSize = new Size(size, size);
+  img.tintColor = color || THEME.cyan;
+  return img;
+}
+
+function addGaugeTile(parent, gaugeOpts, subText, subColor) {
+  const col = parent.addStack();
+  col.layoutVertically();
+  col.centerAlignContent();
+  const img = col.addImage(drawRadialGauge(gaugeOpts));
+  img.imageSize = new Size(gaugeOpts.size, gaugeOpts.size);
+  if (subText) {
+    col.addSpacer(1.5);
+    const s = col.addText(subText);
+    s.font = Font.mediumMonospacedSystemFont(gaugeOpts.subFont || 8.5);
+    s.textColor = subColor || THEME.muted;
+    s.lineLimit = 1;
+    s.minimumScaleFactor = 0.75;
+    s.centerAlignText();
+  }
+  return col;
+}
+
+function getMetrics() {
+  if (typeof System !== "undefined" && typeof System.metrics === "function") {
+    try {
+      const m = System.metrics();
+      if (m && m.ok) return m;
+    } catch (_) {}
+  }
+  return {
+    ok: false,
+    hostname: Device.name(),
+    os: Device.systemName(),
+    arch: "",
+    cpuCores: 0,
+    cpuPct: 0,
+    memUsedBytes: 0,
+    memTotalBytes: 0,
+    memPct: 0,
+    diskDrive: "C:",
+    diskUsedBytes: 0,
+    diskTotalBytes: 0,
+    diskFreeBytes: 0,
+    diskPct: 0,
+    netInterface: "Network",
+    netRxBps: 0,
+    netTxBps: 0,
+    netTotalBps: 0,
+    netLinkBps: 0,
+    netRxTotalBytes: 0,
+    netTxTotalBytes: 0,
+    uptimeSec: 0,
+    history: [],
+  };
+}
+
+function formatClock(now) {
+  const tf = new DateFormatter();
+  tf.dateFormat = "h:mm a";
+  const df = new DateFormatter();
+  df.dateFormat = "EEE, MMM d";
+  return { time: tf.string(now), date: df.string(now) };
+}
+
+function createBaseWidget(pad) {
+  const w = new ListWidget();
+  const grad = new LinearGradient();
+  grad.colors = [THEME.bgTop, THEME.bgMid, THEME.bgBottom];
+  grad.locations = [0, 0.55, 1];
+  grad.startPoint = new Point(0, 0);
+  grad.endPoint = new Point(1, 1);
+  w.backgroundGradient = grad;
+  w.setPadding(pad[0], pad[1], pad[2], pad[3]);
+  w.refreshAfterDate = new Date(Date.now() + 15 * 1000);
+  return w;
+}
+
+function buildSmall(m, clk) {
+  const w = createBaseWidget([10, 10, 10, 10]);
+  const net = fmtRateGauge(m.netTotalBps);
+
+  // Header: Host + Clock
+  const hdr = w.addStack();
+  hdr.layoutHorizontally();
+  hdr.centerAlignContent();
+  addSymbol(hdr, "desktopcomputer", 12, THEME.cyan);
+  hdr.addSpacer(4);
+  const host = hdr.addText((m.hostname || "WINDOWS").toUpperCase());
+  host.font = Font.boldSystemFont(10);
+  host.textColor = THEME.cyan;
+  host.lineLimit = 1;
+  hdr.addSpacer();
+  const tm = hdr.addText(clk.time);
+  tm.font = Font.boldMonospacedSystemFont(10.5);
+  tm.textColor = THEME.text;
+  tm.lineLimit = 1;
+
+  w.addSpacer(6);
+
+  // 3 Mini Gauges
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  addGaugeTile(row, {
+    size: 46, stroke: 4.5, pct: m.cpuPct, color: pctColor(m.cpuPct, THEME.green),
+    valueText: Math.round(m.cpuPct) + "%", title: "CPU", valFont: 10.5, subFont: 7.5,
+  });
+  row.addSpacer();
+  addGaugeTile(row, {
+    size: 46, stroke: 4.5, pct: m.memPct, color: pctColor(m.memPct, THEME.purple),
+    valueText: Math.round(m.memPct) + "%", title: "RAM", valFont: 10.5, subFont: 7.5,
+  });
+  row.addSpacer();
+  addGaugeTile(row, {
+    size: 46, stroke: 4.5, pct: netGaugePct(m.netTotalBps), color: THEME.cyan,
+    valueText: net.val, unitText: net.unit, title: "NET", valFont: 9.5, subFont: 7.5,
+  });
+
+  w.addSpacer(7);
+
+  // Compact Disk bar
+  const dTop = w.addStack();
+  dTop.layoutHorizontally();
+  const dl = dTop.addText("DISK " + (m.diskDrive || "C:"));
+  dl.font = Font.mediumSystemFont(8.5);
+  dl.textColor = THEME.muted;
+  dTop.addSpacer();
+  const dv = dTop.addText(Math.round(m.diskPct) + "% · " + fmtBytesCompact(m.diskFreeBytes) + " free");
+  dv.font = Font.boldMonospacedSystemFont(8.5);
+  dv.textColor = THEME.text;
+  w.addSpacer(2);
+  const dBar = w.addImage(drawBar(m.diskPct, 146, 4.5, pctColor(m.diskPct, THEME.blue)));
+  dBar.imageSize = new Size(146, 4.5);
+
+  w.addSpacer();
+  const foot = w.addText(clk.date + " · Up " + fmtUptime(m.uptimeSec));
+  foot.font = Font.regularMonospacedSystemFont(8.5);
+  foot.textColor = THEME.dim;
+  foot.lineLimit = 1;
+  return w;
+}
+
+function buildMedium(m, clk) {
+  const w = createBaseWidget([10, 14, 10, 14]);
+  const net = fmtRateGauge(m.netTotalBps);
+
+  // Top bar: Host + Uptime on left, Clock + Date on right
+  const hdr = w.addStack();
+  hdr.layoutHorizontally();
+  hdr.centerAlignContent();
+
+  const hLeft = hdr.addStack();
+  hLeft.layoutVertically();
+  const titleRow = hLeft.addStack();
+  titleRow.layoutHorizontally();
+  titleRow.centerAlignContent();
+  addSymbol(titleRow, "desktopcomputer", 13, THEME.cyan);
+  titleRow.addSpacer(5);
+  const host = titleRow.addText((m.hostname || "WINDOWS").toUpperCase());
+  host.font = Font.boldSystemFont(11.5);
+  host.textColor = THEME.cyan;
+  host.lineLimit = 1;
+
+  const sub = hLeft.addText((m.cpuCores || 0) + " cores · Up " + fmtUptime(m.uptimeSec) + (m.netInterface ? " · " + m.netInterface : ""));
+  sub.font = Font.regularMonospacedSystemFont(8.5);
+  sub.textColor = THEME.muted;
+  sub.lineLimit = 1;
+
+  hdr.addSpacer();
+
+  const hRight = hdr.addStack();
+  hRight.layoutVertically();
+  const tm = hRight.addText(clk.time);
+  tm.font = Font.boldMonospacedSystemFont(16);
+  tm.textColor = THEME.text;
+  tm.rightAlignText();
+  tm.lineLimit = 1;
+  const dt = hRight.addText(clk.date);
+  dt.font = Font.mediumSystemFont(8.5);
+  dt.textColor = THEME.muted;
+  dt.rightAlignText();
+  dt.lineLimit = 1;
+
+  w.addSpacer(6);
+
+  // 3 Radial Gauges
+  const gRow = w.addStack();
+  gRow.layoutHorizontally();
+  gRow.centerAlignContent();
+
+  addGaugeTile(
+    gRow,
+    {
+      size: 76, stroke: 6.5, pct: m.cpuPct, color: pctColor(m.cpuPct, THEME.green),
+      valueText: Math.round(m.cpuPct) + "%", title: "CPU", valFont: 16, subFont: 8.2,
+    },
+    (m.cpuCores || 0) + " threads",
+    THEME.muted
+  );
+  gRow.addSpacer();
+  addGaugeTile(
+    gRow,
+    {
+      size: 76, stroke: 6.5, pct: m.memPct, color: pctColor(m.memPct, THEME.purple),
+      valueText: Math.round(m.memPct) + "%", title: "RAM", valFont: 16, subFont: 8.2,
+    },
+    fmtBytesCompact(m.memUsedBytes) + " / " + fmtBytesCompact(m.memTotalBytes),
+    THEME.muted
+  );
+  gRow.addSpacer();
+  addGaugeTile(
+    gRow,
+    {
+      size: 76, stroke: 6.5, pct: netGaugePct(m.netTotalBps), color: THEME.cyan,
+      valueText: net.val, unitText: net.unit, title: "NET", valFont: 14, subFont: 8.2,
+    },
+    "↓" + fmtBytesCompact(m.netRxBps) + " ↑" + fmtBytesCompact(m.netTxBps),
+    THEME.cyan
+  );
+
+  w.addSpacer();
+
+  // Bottom Disk + Bandwidth summary bar
+  const bot = w.addStack();
+  bot.layoutHorizontally();
+  bot.centerAlignContent();
+  const dLbl = bot.addText((m.diskDrive || "C:") + " " + Math.round(m.diskPct) + "%");
+  dLbl.font = Font.boldMonospacedSystemFont(8.5);
+  dLbl.textColor = THEME.blue;
+  bot.addSpacer(6);
+  const dImg = bot.addImage(drawBar(m.diskPct, 110, 4.5, pctColor(m.diskPct, THEME.blue)));
+  dImg.imageSize = new Size(110, 4.5);
+  bot.addSpacer();
+  const freeTxt = bot.addText(fmtBytes(m.diskFreeBytes) + " free");
+  freeTxt.font = Font.regularMonospacedSystemFont(8.5);
+  freeTxt.textColor = THEME.muted;
+  freeTxt.lineLimit = 1;
+
+  return w;
+}
+
+function buildExpanded(m, clk, family) {
+  const isXL = family === "extraLarge";
+  const isXLP = family === "extraLargePortrait";
+  const fullW = isXL ? 620 : (isXLP ? 336 : 316);
+  const colW = Math.floor((fullW - 14) / 2);
+  const gaugeSz = isXL ? 104 : (isXLP ? 94 : 88);
+  const pad = isXL ? [14, 18, 12, 18] : [12, 15, 12, 15];
+
+  const w = createBaseWidget(pad);
+  const net = fmtRateGauge(m.netTotalBps);
+
+  // Hero Header: Clock + Date on left, Host + OS + Uptime on right
+  const hdr = w.addStack();
+  hdr.layoutHorizontally();
+  hdr.centerAlignContent();
+
+  const hLeft = hdr.addStack();
+  hLeft.layoutVertically();
+  const tm = hLeft.addText(clk.time);
+  tm.font = Font.boldMonospacedSystemFont(isXL ? 30 : 26);
+  tm.textColor = THEME.text;
+  tm.lineLimit = 1;
+  const dt = hLeft.addText(clk.date);
+  dt.font = Font.mediumSystemFont(10.5);
+  dt.textColor = THEME.muted;
+
+  hdr.addSpacer();
+
+  const hRight = hdr.addStack();
+  hRight.layoutVertically();
+  const pcRow = hRight.addStack();
+  pcRow.layoutHorizontally();
+  pcRow.centerAlignContent();
+  addSymbol(pcRow, "desktopcomputer", 13, THEME.cyan);
+  pcRow.addSpacer(5);
+  const hn = pcRow.addText((m.hostname || "WINDOWS").toUpperCase());
+  hn.font = Font.boldSystemFont(12);
+  hn.textColor = THEME.cyan;
+  const osTxt = hRight.addText((m.os || "Windows") + " · " + (m.arch || "x64") + " · " + (m.cpuCores || 0) + "c");
+  osTxt.font = Font.regularMonospacedSystemFont(9);
+  osTxt.textColor = THEME.muted;
+  const upTxt = hRight.addText("Up " + fmtUptime(m.uptimeSec) + (m.hasBattery ? " · Bat " + m.batteryPct + "%" : ""));
+  upTxt.font = Font.regularMonospacedSystemFont(9);
+  upTxt.textColor = THEME.green;
+
+  w.addSpacer(10);
+
+  // 3 Oversized Radial Gauges
+  const gRow = w.addStack();
+  gRow.layoutHorizontally();
+  gRow.centerAlignContent();
+
+  addGaugeTile(
+    gRow,
+    {
+      size: gaugeSz, stroke: 7.5, pct: m.cpuPct, color: pctColor(m.cpuPct, THEME.green),
+      valueText: m.cpuPct.toFixed(0) + "%", title: "CPU", valFont: isXL ? 20 : 18, subFont: 9,
+    },
+    (m.cpuCores || 0) + " logical cores",
+    THEME.muted
+  );
+  gRow.addSpacer();
+  addGaugeTile(
+    gRow,
+    {
+      size: gaugeSz, stroke: 7.5, pct: m.memPct, color: pctColor(m.memPct, THEME.purple),
+      valueText: m.memPct.toFixed(0) + "%", title: "RAM", valFont: isXL ? 20 : 18, subFont: 9,
+    },
+    fmtBytes(m.memUsedBytes) + " / " + fmtBytes(m.memTotalBytes),
+    THEME.muted
+  );
+  gRow.addSpacer();
+  addGaugeTile(
+    gRow,
+    {
+      size: gaugeSz, stroke: 7.5, pct: netGaugePct(m.netTotalBps), color: THEME.cyan,
+      valueText: net.val, unitText: net.unit, title: "NET", valFont: isXL ? 18 : 16, subFont: 9,
+    },
+    "↓" + fmtBytesCompact(m.netRxBps) + "/s  ↑" + fmtBytesCompact(m.netTxBps) + "/s",
+    THEME.cyan
+  );
+
+  w.addSpacer(12);
+
+  // Activity Sparklines (CPU + Network History)
+  const hist = Array.isArray(m.history) ? m.history : [];
+  const cpuHist = hist.map((p) => p.cpu);
+  const netHist = hist.map((p) => p.netBps);
+
+  const charts = w.addStack();
+  charts.layoutHorizontally();
+
+  const cLeft = charts.addStack();
+  cLeft.layoutVertically();
+  cLeft.size = new Size(colW, 0);
+  const clHdr = cLeft.addText("CPU ACTIVITY");
+  clHdr.font = Font.boldSystemFont(9);
+  clHdr.textColor = THEME.green;
+  cLeft.addSpacer(3);
+  const cImg = cLeft.addImage(drawHistoryBars(cpuHist, 100, colW, isXLP ? 38 : 28, (v) => pctColor(v, THEME.green)));
+  cImg.imageSize = new Size(colW, isXLP ? 38 : 28);
+
+  charts.addSpacer(14);
+
+  const cRight = charts.addStack();
+  cRight.layoutVertically();
+  cRight.size = new Size(colW, 0);
+  const crHdr = cRight.addText("NETWORK ACTIVITY");
+  crHdr.font = Font.boldSystemFont(9);
+  crHdr.textColor = THEME.cyan;
+  cRight.addSpacer(3);
+  const nImg = cRight.addImage(drawHistoryBars(netHist, 0, colW, isXLP ? 38 : 28, () => THEME.cyan));
+  nImg.imageSize = new Size(colW, isXLP ? 38 : 28);
+
+  w.addSpacer(10);
+
+  // Disk & Network Detail Bars
+  const dHdr = w.addStack();
+  dHdr.layoutHorizontally();
+  const dl = dHdr.addText("SYSTEM DRIVE (" + (m.diskDrive || "C:") + ")");
+  dl.font = Font.boldSystemFont(9);
+  dl.textColor = THEME.blue;
+  dHdr.addSpacer();
+  const dv = dHdr.addText(fmtBytes(m.diskUsedBytes) + " / " + fmtBytes(m.diskTotalBytes) + " (" + m.diskPct.toFixed(1) + "%)");
+  dv.font = Font.boldMonospacedSystemFont(9);
+  dv.textColor = THEME.text;
+  w.addSpacer(3);
+  const dBar = w.addImage(drawBar(m.diskPct, fullW, 6, pctColor(m.diskPct, THEME.blue)));
+  dBar.imageSize = new Size(fullW, 6);
+
+  w.addSpacer(8);
+  const netRow = w.addStack();
+  netRow.layoutHorizontally();
+  const nl = netRow.addText("INTERFACE: " + (m.netInterface || "Active"));
+  nl.font = Font.boldSystemFont(9);
+  nl.textColor = THEME.cyan;
+  netRow.addSpacer();
+  const linkStr = m.netLinkBps > 0 ? "Link " + Math.round((m.netLinkBps * 8) / 1000000) + " Mbps" : "";
+  const nr = netRow.addText(linkStr);
+  nr.font = Font.regularMonospacedSystemFont(8.5);
+  nr.textColor = THEME.muted;
+
+  w.addSpacer(3);
+  const rates = w.addText("Down: " + fmtRate(m.netRxBps) + " (" + fmtBytes(m.netRxTotalBytes) + ")  ·  Up: " + fmtRate(m.netTxBps) + " (" + fmtBytes(m.netTxTotalBytes) + ")");
+  rates.font = Font.regularMonospacedSystemFont(8.5);
+  rates.textColor = THEME.text;
+  rates.lineLimit = 1;
+  rates.minimumScaleFactor = 0.8;
+
+  w.addSpacer();
+  const foot = w.addText(args.widgetParameter ? ("Param: " + args.widgetParameter) : "Local Windows telemetry via System.metrics() · Right-click to customize");
+  foot.font = Font.regularSystemFont(8.5);
+  foot.textColor = THEME.dim;
+  foot.lineLimit = 1;
+  return w;
+}
+
+function buildAccessoryInline(m, clk) {
+  const w = new ListWidget();
+  w.addText(clk.time + " · CPU " + Math.round(m.cpuPct) + "% · RAM " + Math.round(m.memPct) + "%");
+  return w;
+}
+
+function buildAccessoryCircular(m) {
+  const w = new ListWidget();
+  const t1 = w.addText("CPU");
+  t1.font = Font.boldSystemFont(8.5);
+  t1.centerAlignText();
+  const t2 = w.addText(Math.round(m.cpuPct) + "%");
+  t2.font = Font.boldMonospacedSystemFont(13);
+  t2.centerAlignText();
+  const t3 = w.addText("R" + Math.round(m.memPct) + "%");
+  t3.font = Font.regularMonospacedSystemFont(8.5);
+  t3.centerAlignText();
+  return w;
+}
+
+function buildAccessoryRectangular(m, clk) {
+  const w = new ListWidget();
+  const r1 = w.addText((m.hostname || "Windows") + " · " + clk.time);
+  r1.font = Font.boldSystemFont(11);
+  r1.lineLimit = 1;
+  const r2 = w.addText("CPU " + Math.round(m.cpuPct) + "% · RAM " + Math.round(m.memPct) + "%");
+  r2.font = Font.regularMonospacedSystemFont(9.5);
+  r2.lineLimit = 1;
+  const r3 = w.addText("Net " + fmtRate(m.netTotalBps) + " · " + (m.diskDrive || "C:") + " " + Math.round(m.diskPct) + "%");
+  r3.font = Font.regularMonospacedSystemFont(9.5);
+  r3.lineLimit = 1;
+  return w;
+}
+
+const m = getMetrics();
+const clk = formatClock(new Date());
+const fam = config.widgetFamily || "medium";
+
+let w;
+if (fam === "accessoryInline") w = buildAccessoryInline(m, clk);
+else if (fam === "accessoryCircular") w = buildAccessoryCircular(m);
+else if (fam === "accessoryRectangular") w = buildAccessoryRectangular(m, clk);
+else if (fam === "small") w = buildSmall(m, clk);
+else if (fam === "medium") w = buildMedium(m, clk);
+else w = buildExpanded(m, clk, fam);
 
 Script.setWidget(w);
 Script.complete();

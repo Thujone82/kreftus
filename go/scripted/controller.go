@@ -16,6 +16,7 @@ type AppController struct {
 	store     *Store
 	keychain  *KeychainStore
 	scheduler *RefreshScheduler
+	sysmon    *SystemMonitor
 	host      PlatformHost
 
 	mu       sync.Mutex
@@ -36,6 +37,7 @@ func NewAppController(store *Store) *AppController {
 	c := &AppController{
 		store:    store,
 		keychain: NewKeychainStore(store.KeychainPath()),
+		sysmon:   NewSystemMonitor(),
 		statuses: make(map[string]WidgetRuntimeStatus),
 		sseSubs:  make(map[chan SSEEvent]struct{}),
 	}
@@ -50,11 +52,13 @@ func (c *AppController) SetHost(host PlatformHost) {
 }
 
 func (c *AppController) Start() {
+	c.sysmon.Start()
 	c.scheduler.Start()
 }
 
 func (c *AppController) Stop() {
 	c.scheduler.Stop()
+	c.sysmon.Stop()
 }
 
 // SubscribeSSE registers a listener for server-sent events.

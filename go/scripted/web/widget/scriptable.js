@@ -473,6 +473,8 @@
         const ctx = this._ensureCtx();
         ctx.strokeStyle = colorToCSS(this._strokeColor) || "#000000";
         ctx.lineWidth = this._lineWidth;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
         ctx.stroke();
         ctx.beginPath();
         this._pathOpen = false;
@@ -923,20 +925,34 @@
           const pad = (n, l = 2) => String(n).padStart(l, "0");
           const h24 = d.getHours();
           const h12 = h24 % 12 || 12;
-          return this.dateFormat
-            .replace(/yyyy/g, String(d.getFullYear()))
-            .replace(/yy/g, String(d.getFullYear()).slice(-2))
-            .replace(/MMMM/g, d.toLocaleString(this.locale, { month: "long" }))
-            .replace(/MMM/g, d.toLocaleString(this.locale, { month: "short" }))
-            .replace(/MM/g, pad(d.getMonth() + 1))
-            .replace(/dd/g, pad(d.getDate()))
-            .replace(/EEEE/g, d.toLocaleString(this.locale, { weekday: "long" }))
-            .replace(/EEE/g, d.toLocaleString(this.locale, { weekday: "short" }))
-            .replace(/HH/g, pad(h24))
-            .replace(/hh/g, pad(h12))
-            .replace(/mm/g, pad(d.getMinutes()))
-            .replace(/ss/g, pad(d.getSeconds()))
-            .replace(/a/g, h24 >= 12 ? "PM" : "AM");
+          const tokens = {
+            yyyy: () => String(d.getFullYear()),
+            yy: () => String(d.getFullYear()).slice(-2),
+            MMMM: () => d.toLocaleString(this.locale, { month: "long" }),
+            MMM: () => d.toLocaleString(this.locale, { month: "short" }),
+            MM: () => pad(d.getMonth() + 1),
+            M: () => String(d.getMonth() + 1),
+            dd: () => pad(d.getDate()),
+            d: () => String(d.getDate()),
+            EEEE: () => d.toLocaleString(this.locale, { weekday: "long" }),
+            EEE: () => d.toLocaleString(this.locale, { weekday: "short" }),
+            HH: () => pad(h24),
+            H: () => String(h24),
+            hh: () => pad(h12),
+            h: () => String(h12),
+            mm: () => pad(d.getMinutes()),
+            m: () => String(d.getMinutes()),
+            ss: () => pad(d.getSeconds()),
+            s: () => String(d.getSeconds()),
+            a: () => (h24 >= 12 ? "PM" : "AM"),
+          };
+          return this.dateFormat.replace(
+            /'([^']*)'|yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|h|mm|m|ss|s|a/g,
+            (match, literal) => {
+              if (literal !== undefined) return literal === "" ? "'" : literal;
+              return tokens[match] ? tokens[match]() : match;
+            }
+          );
         }
         const opts = {};
         if (this._dateStyle) opts.dateStyle = this._dateStyle;
@@ -968,9 +984,28 @@
       }
     }
 
+    // --- Local Host System Metrics (Scripted Windows Extension) ---
+    let cachedSysInfo = null;
+    function readSystemMetrics(fresh = true) {
+      if (!fresh && cachedSysInfo) return cachedSysInfo;
+      try {
+        cachedSysInfo = syncGetJSON("/api/sysinfo");
+        return cachedSysInfo;
+      } catch (_) {
+        return cachedSysInfo || { ok: false };
+      }
+    }
+
+    const System = {
+      metrics: () => readSystemMetrics(true),
+    };
+
     // --- Device, config, args, Script, Safari, Pasteboard, importModule ---
     const Device = {
-      name: () => "Windows Desktop",
+      name: () => {
+        const m = readSystemMetrics(false);
+        return (m && m.hostname) || "Windows Desktop";
+      },
       systemName: () => "Windows",
       systemVersion: () => "11.0",
       model: () => (isPad ? "iPad" : "iPhone"),
@@ -982,12 +1017,22 @@
       screenResolution: () => new Size(Math.round(screenW * screenScale), Math.round(screenH * screenScale)),
       screenScale: () => screenScale,
       screenBrightness: () => 1,
-      batteryLevel: () => 1,
-      isCharging: () => true,
-      isFullyCharged: () => true,
+      batteryLevel: () => {
+        const m = readSystemMetrics(false);
+        return m && m.hasBattery ? Math.max(0, Math.min(1, Number(m.batteryPct || 0) / 100)) : 1;
+      },
+      isCharging: () => {
+        const m = readSystemMetrics(false);
+        return m && m.hasBattery ? Boolean(m.isCharging) : true;
+      },
+      isFullyCharged: () => {
+        const m = readSystemMetrics(false);
+        return m && m.hasBattery ? (Boolean(m.isCharging) && Number(m.batteryPct || 0) >= 100) : true;
+      },
       locale: () => navigator.language || "en_US",
       language: () => (navigator.language || "en").split("-")[0],
       preferredLanguages: () => navigator.languages || ["en-US"],
+      systemMetrics: () => readSystemMetrics(true),
     };
 
     const config = {
@@ -1099,6 +1144,7 @@
         Keychain,
         DateFormatter,
         RelativeDateTimeFormatter,
+        System,
         Device,
         config,
         args,

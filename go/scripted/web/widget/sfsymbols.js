@@ -58,6 +58,9 @@
     "globe":
       '<circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="2"/><ellipse cx="12" cy="12" rx="4.2" ry="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/><line x1="2.5" y1="12" x2="21.5" y2="12" stroke="currentColor" stroke-width="1.8"/>',
 
+    "desktopcomputer":
+      '<rect x="2.5" y="3.5" width="19" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><line x1="8" y1="20.5" x2="16" y2="20.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="12" y1="16.5" x2="12" y2="20.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+
     "wifi":
       '<path d="M2.5 8.8a13.5 13.5 0 0 1 19 0M5.8 12.2a9 9 0 0 1 12.4 0M9.2 15.6a4.5 4.5 0 0 1 5.6 0" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><circle cx="12" cy="19.2" r="1.5" fill="currentColor"/>',
 

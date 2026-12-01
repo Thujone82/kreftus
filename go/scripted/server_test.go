@@ -46,4 +46,23 @@ func TestLocalServerAuthAndState(t *testing.T) {
 	if len(snap.SizeFormats) != len(SizeFormats) {
 		t.Fatalf("expected %d size formats, got %d", len(SizeFormats), len(snap.SizeFormats))
 	}
+
+	// Authenticated /api/sysinfo must return live host metrics
+	reqSys, _ := http.NewRequest("GET", srv.baseURL+"/api/sysinfo", nil)
+	reqSys.Header.Set("X-Scripted-Token", srv.Token())
+	respSys, err := http.DefaultClient.Do(reqSys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respSys.Body.Close()
+	if respSys.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /api/sysinfo, got %d", respSys.StatusCode)
+	}
+	var sm SystemMetrics
+	if err := json.NewDecoder(respSys.Body).Decode(&sm); err != nil {
+		t.Fatalf("decode SystemMetrics: %v", err)
+	}
+	if !sm.OK || sm.CPUCores <= 0 {
+		t.Fatalf("unexpected SystemMetrics payload: %+v", sm)
+	}
 }

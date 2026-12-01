@@ -344,6 +344,10 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 		}
 	}))
 
+	mux.HandleFunc("/api/sysinfo", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.ctrl.sysmon.Snapshot())
+	}))
+
 	mux.HandleFunc("/api/open-url", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			URL string `json:"url"`
