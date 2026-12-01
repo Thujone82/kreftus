@@ -6,8 +6,8 @@
     <title>KREFT.US PROJECTS</title>
     
     <!-- SEO Meta Tags -->
-    <meta name="description" content="KREFT.US — web apps, desktop apps, and CLI tools: Scripted desktop Scriptable widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
-    <meta name="keywords" content="web applications, desktop applications, CLI tools, Scripted, Scriptable Windows widgets, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
+    <meta name="description" content="KREFT.US — web apps, desktop apps, and CLI tools: Scripted desktop Scriptable widgets, Forecast &amp; GetForecast weather, Split lossless keyframe video splitter, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
+    <meta name="keywords" content="web applications, desktop applications, CLI tools, Scripted, Scriptable Windows widgets, Split video splitter, lossless keyframe splitter, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
     <meta name="author" content="Thujone82">
     <meta name="robots" content="index, follow">
     <meta name="language" content="English">
@@ -366,6 +366,13 @@
                 },
                 {
                     "@type": "SoftwareApplication",
+                    "name": "Split",
+                    "description": "Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS in Go with native per-OS GUI (Edge WebView2, GTK3 WebKit2GTK, Cocoa WKWebView), Audio Voice/Noise and Visual Delta histograms, keyframe scrub preview, Join and Split stream-copy export, and full CLI parity.",
+                    "url": "https://kreft.us/split/",
+                    "applicationCategory": "MultimediaApplication"
+                },
+                {
+                    "@type": "SoftwareApplication",
                     "name": "Knucklebones",
                     "description": "Cross-platform dice game from Cult of the Lamb in Go (v1.2) with tcell terminal UI, Ebitengine desktop GUI, and an installable Web App (PWA). Highlights v1.2 Online Challenge Mode (3-match battle vs Hard AI with Top 10 leaderboard) and 2-Player Online via kb.kreft.us:8647, 3 AI difficulties, synthesized PCM sound in GUI and local TUI (S), 4 themes (T), colorblind marks (C), live Monte Carlo win probability meter (P), round replay (X), Protocol v2 Direct TCP/WebSocket play with optional HMAC room codes and commit-reveal fair play, house rules, and Top-10 scores.",
                     "url": "https://kreft.us/knucklebones.html",
@@ -692,6 +699,26 @@
                                 <p><b>GetForecast</b> is a PowerShell script that retrieves and displays detailed weather information for a specified location using the National Weather Service API. It accepts US zip codes or "City, State" strings, and provides current conditions, hourly forecasts, daily forecasts, weather alerts, nearby NIFC wildfire info (default 50 mi; <code>-wf</code>/<code>-wildfire</code> to set radius or <code>0</code> to disable), optional AirNow AQI, and more with smart color-coding and interactive display modes. <b>Advanced mode</b> (<code>-eadv</code> with an optional Forecast backup, or bare <code>-eadv</code> to build a profile in the config modal) stores favorite locations, colorized location-bar hotkeys (including Tab/Shift+Tab with a short settle before load), persisted defaults, and a <code>-config</code> editor for settings and favorites. Features include geocoding via OpenStreetMap Nominatim API, temperature trend detection, wind gust information, dew point calculations, and an interactive mode with keyboard controls. When a NOAA tide station is found within 100 miles, displays NOAA Station information with clickable links to tide predictions, datums, and water level data. No API registration required.</p>
                             </div>
                         </a>
+                    </td>
+                </tr>
+                <tr class="project-row" onclick="window.location.href='./split/';">
+                    <td class="project-image-cell">
+                        <a href="./split/" tabindex="-1">
+                            <img src="./images/split.png" alt="Split lossless keyframe video splitter icon" loading="lazy">
+                        </a>
+                    </td>
+                    <td class="project-text-cell">
+                        <div>
+                            <h2>Split v1.0</h2>
+                            <p class="project-intro">Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS in Go (zero CGo), using per-OS native webviews with full CLI parity.</p>
+                            <ul class="project-details">
+                                <li><b>Zero-Reencode Cutting &amp; Joining:</b> Cut markers snap to the nearest video keyframe for instant FFmpeg stream-copy export in either <b>Join</b> (<code>_edit</code>) or <b>Split</b> (<code>_01</code>, <code>_02</code>, …) mode.</li>
+                                <li><b>Audio Voice/Noise &amp; Visual Δ Histograms:</b> Multithreaded analysis draws speech/noise levels and scene-cut spikes directly above Keep/Drop segments, independently refreshable via right-click.</li>
+                                <li><b>Precision Scrubbing &amp; Playback:</b> Live keyframe frame preview during ruler scrubbing and marker drags (no black flashes), zoomable timeline with overview minimap, transparent remux playback, and <code>0.1×</code>–<code>10×</code> wheel-adjustable speed.</li>
+                                <li><b>Native Per-OS Hosts &amp; CLI:</b> Edge WebView2 on Windows, GTK3 + WebKit2GTK on Linux, Cocoa + <code>WKWebView</code> on macOS (<code>CGO_ENABLED=0</code>), plus full CLI automation (<code>-2..-10</code>, <code>-trim</code>, <code>-crop</code>, <code>-keep</code>, <code>-cuts</code>, <code>-info</code>).</li>
+                            </ul>
+                            <p class="project-readme-link"><a href="./go/split/README.html" onclick="event.stopPropagation()">Full documentation (README)</a></p>
+                        </div>
                     </td>
                 </tr>
                 <tr class="project-row" onclick="window.location.href='./tp/';">
