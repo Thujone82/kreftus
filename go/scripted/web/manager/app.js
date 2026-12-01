@@ -123,6 +123,8 @@
     for (const w of state.widgets) {
       const st = (state.statuses && state.statuses[w.id]) || { state: "idle" };
       const spec = (state.sizeFormats || []).find((f) => f.id === w.sizeFormat) || { shortLabel: "M" };
+      const deskInfo = (state.virtualDesktops || []).find((d) => d.id && w.desktopId && d.id.toLowerCase() === w.desktopId.toLowerCase());
+      const deskLabel = w.allDesktops ? "All Desktops" : (deskInfo ? deskInfo.name : "");
       const card = document.createElement("div");
       card.className = "item-card" + (!isCreatingWidget && selectedWidgetId === w.id ? " selected" : "");
       card.innerHTML = `
@@ -135,7 +137,7 @@
           <span>${esc(w.scriptName)}</span>
         </div>
         <div class="card-desc">
-          ${w.visible ? "" : "Hidden · "}${w.locked ? "Locked · " : ""}${w.width}×${w.height} · ${st.lastRun ? "Updated " + fmtRelativeTime(st.lastRun) : "Pending"}
+          ${w.visible ? "" : "Hidden · "}${w.locked ? "Locked · " : ""}${deskLabel ? esc(deskLabel) + " · " : ""}${w.width}×${w.height} · ${st.lastRun ? "Updated " + fmtRelativeTime(st.lastRun) : "Pending"}
         </div>
       `;
       card.addEventListener("click", () => {

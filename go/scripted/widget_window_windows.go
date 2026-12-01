@@ -72,8 +72,7 @@ func ensureWidgetClass(hInst uintptr) {
 }
 
 func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
-	settings := h.ctrl.store.GetSettings()
-	shouldShow := w.Visible && !settings.AllWidgetsHidden
+	shouldShow := h.shouldShowWidgetOnCurrentDesktop(w)
 
 	ww, exists := h.widgets[w.ID]
 	if !exists {
@@ -116,35 +115,8 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 		)
 	}
 
-	if prevCfg.AllDesktops != w.AllDesktops {
-		origEx := getWindowExStyle(ww.hwnd)
-		var nextEx uintptr
-		if w.AllDesktops {
-			nextEx = origEx | uintptr(wsExToolWindow)
-		} else {
-			nextEx = origEx &^ uintptr(wsExToolWindow)
-		}
-		_, _, _ = procShowWindow.Call(ww.hwnd, swHide)
-		setWindowExStyle(ww.hwnd, nextEx)
-		_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
-		if !w.AllDesktops {
-			removeWindowFromTaskbar(ww.hwnd)
-			ref := uintptr(0)
-			if h.mgrHwnd != 0 && h.mgrVisible {
-				ref = h.mgrHwnd
-			}
-			if deskID := moveWindowToActiveDesktop(ww.hwnd, ref); deskID != "" {
-				ww.cfg.DesktopID = deskID
-				go func(id, d string) { _ = h.ctrl.store.UpdateWidgetDesktopID(id, d) }(w.ID, deskID)
-			}
-		}
-	}
-
 	ww.applyVisualStyle()
 	_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
-	if !w.AllDesktops {
-		removeWindowFromTaskbar(ww.hwnd)
-	}
 	if ww.chromium != nil {
 		_ = ww.chromium.Show()
 		ww.chromium.Resize()
@@ -157,13 +129,10 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
 	ensureWidgetClass(h.hInst)
 
-	// Omit WS_EX_TOOLWINDOW by default so Windows 10/11 keeps the widget strictly on
-	// its single configured Virtual Desktop (ITaskbarList::DeleteTab hides it from Taskbar).
-	// Set WS_EX_TOOLWINDOW only when AllDesktops is explicitly enabled.
-	exStyle := uintptr(wsExLayered)
-	if w.AllDesktops {
-		exStyle |= wsExToolWindow
-	}
+	// Use WS_EX_TOOLWINDOW so widgets never clutter the Taskbar or Alt+Tab.
+	// Per-Virtual-Desktop isolation is enforced deterministically via our event-driven
+	// Explorer VirtualDesktops registry watcher (onVirtualDesktopChanged).
+	exStyle := uintptr(wsExToolWindow | wsExLayered)
 	if w.ZOrder == "topmost" {
 		exStyle |= wsExTopmost
 	}
@@ -199,38 +168,6 @@ func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
 
 	_, _, _ = procShowWindow.Call(hwnd, swShowNoActivate)
 	_, _, _ = procUpdateWindow.Call(hwnd)
-	if !w.AllDesktops {
-		removeWindowFromTaskbar(hwnd)
-		ref := uintptr(0)
-		if h.mgrHwnd != 0 && h.mgrVisible {
-			ref = h.mgrHwnd
-		}
-		if w.DesktopID != "" {
-			moveWindowToDesktopGUID(hwnd, w.DesktopID)
-		} else if deskID := moveWindowToActiveDesktop(hwnd, ref); deskID != "" {
-			ww.cfg.DesktopID = deskID
-			go func(id, d string) { _ = h.ctrl.store.UpdateWidgetDesktopID(id, d) }(w.ID, deskID)
-		}
-		// Ensure Explorer removes the taskbar tab and persists the assigned DesktopID once shell registration settles.
-		go func(id string, targetHwnd uintptr, savedDesk string) {
-			time.Sleep(180 * time.Millisecond)
-			h.dispatchUI(func() {
-				cur, ok := h.widgets[id]
-				if !ok || cur.hwnd != targetHwnd || cur.cfg.AllDesktops {
-					return
-				}
-				removeWindowFromTaskbar(targetHwnd)
-				if savedDesk != "" {
-					moveWindowToDesktopGUID(targetHwnd, savedDesk)
-				} else if cur.cfg.DesktopID == "" {
-					if d := getWindowDesktopID(targetHwnd); d != "" {
-						cur.cfg.DesktopID = d
-						go func(wid, did string) { _ = h.ctrl.store.UpdateWidgetDesktopID(wid, did) }(id, d)
-					}
-				}
-			})
-		}(w.ID, hwnd, w.DesktopID)
-	}
 	ww.applyVisualStyle()
 
 	chromium := edge.NewChromium()

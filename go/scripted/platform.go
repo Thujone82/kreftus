@@ -54,4 +54,8 @@ type PlatformHost interface {
 	ScreenMetrics() (width int, height int, scale float64)
 	// ActiveWorkArea returns (left, top, width, height) of the active monitor's work area.
 	ActiveWorkArea() (left, top, width, height int)
+	// CurrentDesktopID returns the active OS Virtual Desktop GUID (empty if unsupported).
+	CurrentDesktopID() string
+	// VirtualDesktops returns all currently existing OS Virtual Desktops.
+	VirtualDesktops() []VirtualDesktopInfo
 }

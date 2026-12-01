@@ -31,7 +31,8 @@ type winHost struct {
 	mgrChromium *edge.Chromium
 	mgrVisible  bool
 
-	widgets map[string]*widgetWindow
+	widgets      map[string]*widgetWindow
+	curDesktopID string
 
 	ctrl   *AppController
 	server *LocalServer
@@ -123,19 +124,32 @@ func (h *winHost) Run(startMinimized bool) error {
 	h.tray.init(h.msgHwnd, h.iconSmall, "Scripted — Desktop Scriptable Widgets")
 	defer h.tray.remove()
 
+	h.curDesktopID = getCurrentVirtualDesktopID()
+	stopVD := startVirtualDesktopWatcher(func(newDesktopID string) {
+		h.dispatchUI(func() {
+			h.onVirtualDesktopChanged(newDesktopID)
+		})
+	})
+	defer stopVD()
+
 	if !startMinimized {
 		if err := h.ensureManagerWindow("", false); err != nil {
 			return err
 		}
 	}
 
-	// Spawn all persisted visible desktop widgets
+	// Migrate any legacy/deleted-desktop widgets to the active Virtual Desktop, then sync all widgets.
+	existingDesktops := listVirtualDesktops()
 	cfg := h.ctrl.store.GetSettings()
-	if !cfg.AllWidgetsHidden {
-		for _, w := range h.ctrl.store.Widgets() {
-			if w.Visible {
-				h.createOrUpdateWidgetUI(w)
+	for _, w := range h.ctrl.store.Widgets() {
+		if !w.AllDesktops && h.curDesktopID != "" {
+			if w.DesktopID == "" || (len(existingDesktops) > 0 && !desktopIDExists(w.DesktopID, existingDesktops)) {
+				w.DesktopID = h.curDesktopID
+				_ = h.ctrl.store.UpdateWidgetDesktopID(w.ID, h.curDesktopID)
 			}
+		}
+		if !cfg.AllWidgetsHidden && w.Visible {
+			h.createOrUpdateWidgetUI(w)
 		}
 	}
 
@@ -414,27 +428,60 @@ func (h *winHost) RefreshWidget(id string) {
 func (h *winHost) FocusWidget(id string) {
 	h.dispatchUI(func() {
 		if ww, ok := h.widgets[id]; ok {
+			if !h.shouldShowWidgetOnCurrentDesktop(ww.cfg) {
+				return
+			}
 			ww.highlightPulse(5 * time.Second)
 		}
 	})
 }
 
+func (h *winHost) onVirtualDesktopChanged(newDesktopID string) {
+	if newDesktopID == "" {
+		return
+	}
+	h.curDesktopID = newDesktopID
+	for _, w := range h.ctrl.store.Widgets() {
+		h.createOrUpdateWidgetUI(w)
+	}
+	h.ctrl.broadcast(SSEEvent{Type: "state"})
+}
+
+func (h *winHost) shouldShowWidgetOnCurrentDesktop(w WidgetConfig) bool {
+	if !w.Visible || h.ctrl.store.GetSettings().AllWidgetsHidden {
+		return false
+	}
+	if w.AllDesktops || h.curDesktopID == "" || w.DesktopID == "" {
+		return true
+	}
+	return strings.EqualFold(w.DesktopID, h.curDesktopID)
+}
+
+func (h *winHost) CurrentDesktopID() string {
+	if cur := getCurrentVirtualDesktopID(); cur != "" {
+		return cur
+	}
+	return h.curDesktopID
+}
+
+func (h *winHost) VirtualDesktops() []VirtualDesktopInfo {
+	return listVirtualDesktops()
+}
+
 func (h *winHost) CenterWidget(id string, x, y int) {
 	h.dispatchUI(func() {
+		curDesk := getCurrentVirtualDesktopID()
+		if curDesk != "" {
+			h.curDesktopID = curDesk
+		}
 		if ww, ok := h.widgets[id]; ok {
 			ww.cfg.X = x
 			ww.cfg.Y = y
 			ww.cfg.HasPosition = true
 			ww.cfg.Visible = true
-			ref := uintptr(0)
-			if h.mgrVisible {
-				ref = h.mgrHwnd
-			}
-			if !ww.cfg.AllDesktops {
-				if deskID := moveWindowToActiveDesktop(ww.hwnd, ref); deskID != "" {
-					ww.cfg.DesktopID = deskID
-					go func(wid, did string) { _ = h.ctrl.store.UpdateWidgetDesktopID(wid, did) }(id, deskID)
-				}
+			if !ww.cfg.AllDesktops && h.curDesktopID != "" {
+				ww.cfg.DesktopID = h.curDesktopID
+				go func(wid, did string) { _ = h.ctrl.store.UpdateWidgetDesktopID(wid, did) }(id, h.curDesktopID)
 			}
 			_, _, _ = procSetWindowPos.Call(
 				ww.hwnd,
@@ -444,9 +491,6 @@ func (h *winHost) CenterWidget(id string, x, y int) {
 				swpNoActivate|swpShowWindow,
 			)
 			_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
-			if !ww.cfg.AllDesktops {
-				removeWindowFromTaskbar(ww.hwnd)
-			}
 			if ww.chromium != nil {
 				_ = ww.chromium.Show()
 				ww.chromium.Resize()

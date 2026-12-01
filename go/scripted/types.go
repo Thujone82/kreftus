@@ -193,18 +193,26 @@ func DefaultSettings() Settings {
 	}
 }
 
+// VirtualDesktopInfo describes an active Windows Virtual Desktop.
+type VirtualDesktopInfo struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Active bool   `json:"active"`
+}
+
 // AppSnapshot is the full state payload pushed to the Manager UI.
 type AppSnapshot struct {
-	Widgets      []WidgetConfig                 `json:"widgets"`
-	Statuses     map[string]WidgetRuntimeStatus `json:"statuses"`
-	Scripts      []ScriptInfo                   `json:"scripts"`
-	Settings     Settings                       `json:"settings"`
-	Logs         []LogEntry                     `json:"logs"`
-	SizeFormats  []SizeFormatSpec               `json:"sizeFormats"`
-	StorageDir   string                         `json:"storageDir"`
-	ScriptsDir   string                         `json:"scriptsDir"`
-	SystemDark   bool                           `json:"systemDark"`
-	AppVersion   string                         `json:"appVersion"`
+	Widgets         []WidgetConfig                 `json:"widgets"`
+	Statuses        map[string]WidgetRuntimeStatus `json:"statuses"`
+	Scripts         []ScriptInfo                   `json:"scripts"`
+	Settings        Settings                       `json:"settings"`
+	Logs            []LogEntry                     `json:"logs"`
+	SizeFormats     []SizeFormatSpec               `json:"sizeFormats"`
+	VirtualDesktops []VirtualDesktopInfo           `json:"virtualDesktops,omitempty"`
+	StorageDir      string                         `json:"storageDir"`
+	ScriptsDir      string                         `json:"scriptsDir"`
+	SystemDark      bool                           `json:"systemDark"`
+	AppVersion      string                         `json:"appVersion"`
 }
 
 const appVersion = "1.0.0"

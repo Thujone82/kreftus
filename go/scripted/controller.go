@@ -107,21 +107,24 @@ func (c *AppController) Snapshot() AppSnapshot {
 	c.mu.Unlock()
 
 	sysDark := true
+	var vDesktops []VirtualDesktopInfo
 	if c.host != nil {
 		sysDark = c.host.IsSystemDark()
+		vDesktops = c.host.VirtualDesktops()
 	}
 
 	return AppSnapshot{
-		Widgets:     widgets,
-		Statuses:    statuses,
-		Scripts:     scripts,
-		Settings:    settings,
-		Logs:        logs,
-		SizeFormats: SizeFormats,
-		StorageDir:  c.store.Dir(),
-		ScriptsDir:  c.store.ScriptsDir(),
-		SystemDark:  sysDark,
-		AppVersion:  appVersion,
+		Widgets:         widgets,
+		Statuses:        statuses,
+		Scripts:         scripts,
+		Settings:        settings,
+		Logs:            logs,
+		SizeFormats:     SizeFormats,
+		VirtualDesktops: vDesktops,
+		StorageDir:      c.store.Dir(),
+		ScriptsDir:      c.store.ScriptsDir(),
+		SystemDark:      sysDark,
+		AppVersion:      appVersion,
 	}
 }
 
@@ -186,6 +189,19 @@ func (c *AppController) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 		}
 		w.Width = int(float64(newSpec.Width)*scale + 0.5)
 		w.Height = int(float64(newSpec.Height)*scale + 0.5)
+	}
+
+	// Assign new (or unpinned/unassigned) widgets to the currently active Virtual Desktop.
+	if !w.AllDesktops && w.DesktopID == "" && c.host != nil {
+		if deskID := c.host.CurrentDesktopID(); deskID != "" {
+			w.DesktopID = deskID
+		}
+	}
+	// If switching from AllDesktops back to single-desktop mode, bind to the current active desktop.
+	if hadPrev && prev.AllDesktops && !w.AllDesktops && c.host != nil {
+		if deskID := c.host.CurrentDesktopID(); deskID != "" {
+			w.DesktopID = deskID
+		}
 	}
 
 	// Place new widgets nicely offset on the active monitor's work area.
@@ -326,6 +342,11 @@ func (c *AppController) CenterWidget(id string) (WidgetConfig, error) {
 	}
 	w.HasPosition = true
 	w.Visible = true
+	if !w.AllDesktops && c.host != nil {
+		if deskID := c.host.CurrentDesktopID(); deskID != "" {
+			w.DesktopID = deskID
+		}
+	}
 
 	// If global hide-all was enabled, keep widget visible by unhiding global flag too so recovery always shows it.
 	cfg := c.store.GetSettings()

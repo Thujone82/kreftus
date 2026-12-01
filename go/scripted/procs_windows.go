@@ -35,7 +35,12 @@ var (
 
 	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
 	procGetCurrentThreadID            = kernel32.NewProc("GetCurrentThreadId")
+	procGetCurrentProcessID           = kernel32.NewProc("GetCurrentProcessId")
+	procProcessIdToSessionId          = kernel32.NewProc("ProcessIdToSessionId")
 	procCreateMutexW                  = kernel32.NewProc("CreateMutexW")
+	procCreateEventW                  = kernel32.NewProc("CreateEventW")
+	procSetEvent                      = kernel32.NewProc("SetEvent")
+	procWaitForMultipleObjects        = kernel32.NewProc("WaitForMultipleObjects")
 	procCloseHandle                   = kernel32.NewProc("CloseHandle")
 	procLocalFree                     = kernel32.NewProc("LocalFree")
 
@@ -92,11 +97,12 @@ var (
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 	procGetOpenFileNameW      = comdlg32.NewProc("GetOpenFileNameW")
 
-	procRegOpenKeyExW     = advapi32.NewProc("RegOpenKeyExW")
-	procRegSetValueExW    = advapi32.NewProc("RegSetValueExW")
-	procRegDeleteValueW   = advapi32.NewProc("RegDeleteValueW")
-	procRegQueryValueExW  = advapi32.NewProc("RegQueryValueExW")
-	procRegCloseKey       = advapi32.NewProc("RegCloseKey")
+	procRegOpenKeyExW          = advapi32.NewProc("RegOpenKeyExW")
+	procRegSetValueExW         = advapi32.NewProc("RegSetValueExW")
+	procRegDeleteValueW        = advapi32.NewProc("RegDeleteValueW")
+	procRegQueryValueExW       = advapi32.NewProc("RegQueryValueExW")
+	procRegNotifyChangeKeyValue = advapi32.NewProc("RegNotifyChangeKeyValue")
+	procRegCloseKey            = advapi32.NewProc("RegCloseKey")
 
 	procCryptProtectData   = crypt32.NewProc("CryptProtectData")
 	procCryptUnprotectData = crypt32.NewProc("CryptUnprotectData")
@@ -522,6 +528,194 @@ func moveWindowToDesktopGUID(targetHwnd uintptr, guidStr string) bool {
 	defer syscall.SyscallN(vtbl[2], vdm)
 	hr, _, _ := syscall.SyscallN(vtbl[5], vdm, targetHwnd, uintptr(unsafe.Pointer(&guid)))
 	return hr == 0
+}
+
+func bytesToGUIDString(b []byte) string {
+	if len(b) < 16 {
+		return ""
+	}
+	d1 := uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+	d2 := uint16(b[4]) | uint16(b[5])<<8
+	d3 := uint16(b[6]) | uint16(b[7])<<8
+	g := comGUID{
+		Data1: d1,
+		Data2: d2,
+		Data3: d3,
+		Data4: [8]byte{b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]},
+	}
+	if g.isZero() {
+		return ""
+	}
+	return g.String()
+}
+
+func currentSessionID() uint32 {
+	pid, _, _ := procGetCurrentProcessID.Call()
+	var sid uint32
+	_, _, _ = procProcessIdToSessionId.Call(pid, uintptr(unsafe.Pointer(&sid)))
+	return sid
+}
+
+func readRegBinary(subKeyPath, valueName string) []byte {
+	subKey := utf16Ptr(subKeyPath)
+	valName := utf16Ptr(valueName)
+	var hKey uintptr
+	r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(subKey)), 0, keyQueryValue, uintptr(unsafe.Pointer(&hKey)))
+	runtime.KeepAlive(subKey)
+	if r != 0 {
+		return nil
+	}
+	defer procRegCloseKey.Call(hKey)
+
+	var typ uint32
+	var size uint32
+	r, _, _ = procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&typ)), 0, uintptr(unsafe.Pointer(&size)))
+	if r != 0 || size == 0 || size > 65536 {
+		runtime.KeepAlive(valName)
+		return nil
+	}
+	buf := make([]byte, size)
+	r, _, _ = procRegQueryValueExW.Call(hKey, uintptr(unsafe.Pointer(valName)), 0, uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	runtime.KeepAlive(valName)
+	if r != 0 {
+		return nil
+	}
+	return buf[:size]
+}
+
+// getCurrentVirtualDesktopID reads the active Windows Virtual Desktop GUID directly from
+// Explorer's live registry state (works reliably on both Windows 10 and Windows 11).
+func getCurrentVirtualDesktopID() string {
+	// Windows 10: HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\<SID>\VirtualDesktops\CurrentVirtualDesktop
+	sid := currentSessionID()
+	win10Path := fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\%d\VirtualDesktops`, sid)
+	if b := readRegBinary(win10Path, "CurrentVirtualDesktop"); len(b) >= 16 {
+		if id := bytesToGUIDString(b); id != "" {
+			return id
+		}
+	}
+	// Windows 11: HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops\CurrentVirtualDesktop
+	if b := readRegBinary(`Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`, "CurrentVirtualDesktop"); len(b) >= 16 {
+		if id := bytesToGUIDString(b); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// listVirtualDesktops returns all currently existing Windows Virtual Desktops in order.
+func listVirtualDesktops() []VirtualDesktopInfo {
+	cur := getCurrentVirtualDesktopID()
+	b := readRegBinary(`Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`, "VirtualDesktopIDs")
+	if len(b) < 16 {
+		if cur != "" {
+			return []VirtualDesktopInfo{{ID: cur, Name: "Desktop 1", Active: true}}
+		}
+		return nil
+	}
+	count := len(b) / 16
+	out := make([]VirtualDesktopInfo, 0, count)
+	for i := 0; i < count; i++ {
+		id := bytesToGUIDString(b[i*16 : (i+1)*16])
+		if id == "" {
+			continue
+		}
+		out = append(out, VirtualDesktopInfo{
+			ID:     id,
+			Name:   fmt.Sprintf("Desktop %d", len(out)+1),
+			Active: strings.EqualFold(id, cur),
+		})
+	}
+	return out
+}
+
+func desktopIDExists(id string, desktops []VirtualDesktopInfo) bool {
+	if id == "" || len(desktops) == 0 {
+		return false
+	}
+	for _, d := range desktops {
+		if strings.EqualFold(d.ID, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// startVirtualDesktopWatcher monitors Explorer's VirtualDesktops registry key via
+// RegNotifyChangeKeyValue (event-driven, ~0% CPU) and calls onChange whenever the active desktop changes.
+func startVirtualDesktopWatcher(onChange func(newDesktopID string)) func() {
+	stopEvent, _, _ := procCreateEventW.Call(0, 1, 0, 0)
+	if stopEvent == 0 {
+		return func() {}
+	}
+
+	go func() {
+		defer procCloseHandle.Call(stopEvent)
+		notifyEvent, _, _ := procCreateEventW.Call(0, 0, 0, 0)
+		if notifyEvent == 0 {
+			return
+		}
+		defer procCloseHandle.Call(notifyEvent)
+
+		sid := currentSessionID()
+		win10Path := fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\%d\VirtualDesktops`, sid)
+		win11Path := `Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops`
+
+		const keyNotify = 0x0010
+		const regNotifyChangeLastSet = 0x00000004
+		const waitObject0 = 0
+
+		var hKey uintptr
+		openWatchKey := func() uintptr {
+			for _, p := range []string{win10Path, win11Path} {
+				ptr := utf16Ptr(p)
+				var hk uintptr
+				r, _, _ := procRegOpenKeyExW.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(ptr)), 0, keyNotify|keyQueryValue, uintptr(unsafe.Pointer(&hk)))
+				runtime.KeepAlive(ptr)
+				if r == 0 && hk != 0 {
+					return hk
+				}
+			}
+			return 0
+		}
+
+		hKey = openWatchKey()
+		defer func() {
+			if hKey != 0 {
+				_, _, _ = procRegCloseKey.Call(hKey)
+			}
+		}()
+
+		lastID := getCurrentVirtualDesktopID()
+		handles := [2]uintptr{stopEvent, notifyEvent}
+
+		for {
+			if hKey != 0 {
+				r, _, _ := procRegNotifyChangeKeyValue.Call(hKey, 0, regNotifyChangeLastSet, notifyEvent, 1)
+				if r != 0 {
+					_, _, _ = procRegCloseKey.Call(hKey)
+					hKey = openWatchKey()
+				}
+			}
+
+			// Wait for instant registry notification, stop signal, or 500ms safety check.
+			waitRes, _, _ := procWaitForMultipleObjects.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 500)
+			if waitRes == waitObject0 {
+				return
+			}
+			curID := getCurrentVirtualDesktopID()
+			if curID != "" && !strings.EqualFold(curID, lastID) {
+				lastID = curID
+				if onChange != nil {
+					onChange(curID)
+				}
+			}
+		}
+	}()
+
+	return func() {
+		_, _, _ = procSetEvent.Call(stopEvent)
+	}
 }
 
 // moveWindowToActiveDesktop moves targetHwnd onto the active Windows Virtual Desktop

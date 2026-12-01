@@ -19,7 +19,11 @@ Write-Host "Starting build process for scripted..." -ForegroundColor Cyan
 
 if (Test-Path "./bin") {
     Write-Host "Cleaning old bin directory..." -ForegroundColor DarkGray
-    Remove-Item -Path "./bin" -Recurse -Force
+    try {
+        Remove-Item -Path "./bin" -Recurse -Force -ErrorAction Stop
+    } catch {
+        Write-Host "  -> Folder handle active in ./bin; overwriting binaries in place." -ForegroundColor DarkGray
+    }
 }
 
 Write-Host "Tidying Go modules..." -ForegroundColor Cyan
