@@ -1,0 +1,658 @@
+//go:build windows
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"github.com/jchv/go-webview2/pkg/edge"
+)
+
+type winHost struct {
+	hInst      uintptr
+	mainThread uint32
+	wvDataDir  string
+	iconBig    uintptr
+	iconSmall  uintptr
+
+	msgHwnd uintptr
+	tray    trayIcon
+
+	mgrHwnd     uintptr
+	mgrChromium *edge.Chromium
+	mgrVisible  bool
+
+	widgets map[string]*widgetWindow
+
+	ctrl   *AppController
+	server *LocalServer
+
+	dispMu    sync.Mutex
+	dispatchQ []func()
+	quitting  bool
+}
+
+var (
+	activeWinHost *winHost
+	msgWndProcCb  uintptr
+	mgrWndProcCb  uintptr
+)
+
+func runPlatform(startMinimized bool, customDataDir string) error {
+	runtime.LockOSThread()
+	// WebView2 requires STA COM on the Win32 UI thread (COINIT_APARTMENTTHREADED = 0x2).
+	_, _, _ = procCoInitializeEx.Call(0, 0x2)
+	defer procCoUninitialize.Call()
+	enablePerMonitorDPI()
+
+	// Single-instance check: if Scripted is already running, surface its Manager and exit.
+	mutexName := utf16Ptr("Local\\ScriptedDesktopWidgetsMutex")
+	mutexHandle, _, lastErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(mutexName)))
+	runtime.KeepAlive(mutexName)
+	if mutexHandle != 0 {
+		defer procCloseHandle.Call(mutexHandle)
+		if errno, ok := lastErr.(syscall.Errno); ok && errno == errorAlreadyExists {
+			cls := utf16Ptr("ScriptedMsgHost")
+			existing, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(cls)), 0)
+			runtime.KeepAlive(cls)
+			if existing != 0 {
+				_, _, _ = procPostMessageW.Call(existing, wmAppShowManager, 0, 0)
+			}
+			return nil
+		}
+	}
+
+	store, err := NewStore(customDataDir)
+	if err != nil {
+		return err
+	}
+
+	ctrl := NewAppController(store)
+	srv, err := StartLocalServer(ctrl)
+	if err != nil {
+		return fmt.Errorf("start local server: %w", err)
+	}
+	defer srv.Close()
+
+	wvDataDir := filepath.Join(os.Getenv("APPDATA"), "Scripted", "webview2")
+	_ = os.MkdirAll(wvDataDir, 0o755)
+
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	tid, _, _ := procGetCurrentThreadID.Call()
+
+	host := &winHost{
+		hInst:      hInst,
+		mainThread: uint32(tid),
+		wvDataDir:  wvDataDir,
+		iconBig:    loadAppIcon(hInst, iconBig),
+		iconSmall:  loadAppIcon(hInst, iconSmall),
+		widgets:    make(map[string]*widgetWindow),
+		ctrl:       ctrl,
+		server:     srv,
+	}
+	activeWinHost = host
+	ctrl.SetHost(host)
+
+	cfg := store.GetSettings()
+	// Show the Manager window on launch only when no widgets are configured yet.
+	// Once at least one widget is configured, future launches run silently in the tray
+	// and spawn the enabled desktop widgets directly.
+	if cfg.StartMinimized || len(store.Widgets()) > 0 {
+		startMinimized = true
+	}
+
+	ctrl.Start()
+	defer ctrl.Stop()
+
+	return host.Run(startMinimized)
+}
+
+func (h *winHost) Run(startMinimized bool) error {
+	if err := h.createMessageWindow(); err != nil {
+		return err
+	}
+	h.tray.init(h.msgHwnd, h.iconSmall, "Scripted — Desktop Scriptable Widgets")
+	defer h.tray.remove()
+
+	if !startMinimized {
+		if err := h.ensureManagerWindow("", false); err != nil {
+			return err
+		}
+	}
+
+	// Spawn all persisted visible desktop widgets
+	cfg := h.ctrl.store.GetSettings()
+	if !cfg.AllWidgetsHidden {
+		for _, w := range h.ctrl.store.Widgets() {
+			if w.Visible {
+				h.createOrUpdateWidgetUI(w)
+			}
+		}
+	}
+
+	h.messageLoop()
+	h.cleanupAll()
+	return nil
+}
+
+func (h *winHost) createMessageWindow() error {
+	if msgWndProcCb == 0 {
+		msgWndProcCb = syscall.NewCallback(msgWndProc)
+	}
+	className := utf16Ptr("ScriptedMsgHost")
+	wc := wndClassExW{
+		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		LpfnWndProc:   msgWndProcCb,
+		HInstance:     h.hInst,
+		LpszClassName: className,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	runtime.KeepAlive(&wc)
+
+	hwnd, _, err := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(className)),
+		0,
+		0,
+		0, 0, 0, 0,
+		0, 0, h.hInst, 0,
+	)
+	runtime.KeepAlive(className)
+	if hwnd == 0 {
+		return fmt.Errorf("create message window: %w", err)
+	}
+	h.msgHwnd = hwnd
+	return nil
+}
+
+func (h *winHost) ensureManagerWindow(focusWidgetID string, openAdd bool) error {
+	if h.mgrHwnd != 0 {
+		return nil
+	}
+	if mgrWndProcCb == 0 {
+		mgrWndProcCb = syscall.NewCallback(mgrWndProc)
+	}
+	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
+	darkBrush, _, _ := procCreateSolidBrush.Call(0x00221611) // #111622 in BGR
+	className := utf16Ptr("ScriptedManagerWindow")
+	wc := wndClassExW{
+		CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+		LpfnWndProc:   mgrWndProcCb,
+		HInstance:     h.hInst,
+		HIcon:         h.iconBig,
+		HIconSm:       h.iconSmall,
+		HCursor:       cursor,
+		HbrBackground: darkBrush,
+		LpszClassName: className,
+	}
+	_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	runtime.KeepAlive(&wc)
+
+	width, height := uint(1120), uint(740)
+	screenW, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	screenH, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	posX := uint(40)
+	posY := uint(40)
+	if uint(screenW) > width {
+		posX = (uint(screenW) - width) / 2
+	}
+	if uint(screenH) > height {
+		posY = (uint(screenH) - height) / 2
+	}
+
+	titlePtr := utf16Ptr("Scripted — Desktop Widgets")
+	hwnd, _, err := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(className)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		wsOverlappedWindow,
+		uintptr(posX),
+		uintptr(posY),
+		uintptr(width),
+		uintptr(height),
+		0, 0, h.hInst, 0,
+	)
+	runtime.KeepAlive(className)
+	runtime.KeepAlive(titlePtr)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindowExW manager failed: %w", err)
+	}
+	h.mgrHwnd = hwnd
+
+	if h.iconBig != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, h.iconBig)
+	}
+	if h.iconSmall != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, h.iconSmall)
+	}
+
+	// Apply dark titlebar and SHOW window BEFORE embedding WebView2 so the controller
+	// initializes with IsVisible=true and valid client bounds.
+	theme := h.ctrl.store.GetSettings().Theme
+	dark := theme == "dark" || (theme == "system" && isWindowsDarkMode())
+	setWindowDarkMode(hwnd, dark)
+
+	h.mgrVisible = true
+	_, _, _ = procShowWindow.Call(hwnd, swShow)
+	_, _, _ = procUpdateWindow.Call(hwnd)
+	_, _, _ = procSetForegroundWindow.Call(hwnd)
+
+	// Allow drag-and-drop of .js scripts onto the Manager window frame
+	if procChangeWindowMessageFilterEx.Find() == nil {
+		_, _, _ = procChangeWindowMessageFilterEx.Call(hwnd, wmDropFiles, msgfltAllow, 0)
+		_, _, _ = procChangeWindowMessageFilterEx.Call(hwnd, wmCopyGlobalData, msgfltAllow, 0)
+	}
+	_, _, _ = procDragAcceptFiles.Call(hwnd, 1)
+
+	chromium := edge.NewChromium()
+	chromium.DataPath = h.wvDataDir
+	h.mgrChromium = chromium
+
+	if !chromium.Embed(hwnd) {
+		return errors.New("failed to initialize Microsoft Edge WebView2 Runtime.\n\nInstall it via PowerShell:\nwinget install Microsoft.EdgeWebView2Runtime")
+	}
+	if wvSettings, err := chromium.GetSettings(); err == nil && wvSettings != nil {
+		_ = wvSettings.PutAreDefaultContextMenusEnabled(false)
+		_ = wvSettings.PutAreDevToolsEnabled(false)
+	}
+
+	h.applyThemeUI(theme)
+	_ = chromium.Show()
+	chromium.Resize()
+
+	navURL := h.server.ManagerURL()
+	if openAdd {
+		navURL += "&action=add"
+	} else if focusWidgetID != "" {
+		navURL += "&widget=" + focusWidgetID
+	}
+	chromium.Navigate(navURL)
+	chromium.Focus()
+	return nil
+}
+
+func (h *winHost) messageLoop() {
+	var msg winMsg
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			return
+		}
+		if msg.Message == wmApp {
+			h.dispMu.Lock()
+			q := append([]func(){}, h.dispatchQ...)
+			h.dispatchQ = nil
+			h.dispMu.Unlock()
+			for _, fn := range q {
+				fn()
+			}
+			continue
+		}
+		if msg.Message == wmQuit {
+			return
+		}
+		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&msg)))
+	}
+}
+
+func (h *winHost) dispatchUI(fn func()) {
+	h.dispMu.Lock()
+	h.dispatchQ = append(h.dispatchQ, fn)
+	h.dispMu.Unlock()
+	_, _, _ = procPostThreadMessageW.Call(uintptr(h.mainThread), wmApp, 0, 0)
+}
+
+func (h *winHost) cleanupAll() {
+	for id, ww := range h.widgets {
+		ww.destroy()
+		delete(h.widgets, id)
+	}
+	if h.mgrChromium != nil {
+		_ = h.mgrChromium.Hide()
+		h.mgrChromium = nil
+	}
+	if h.mgrHwnd != 0 {
+		_, _, _ = procDestroyWindow.Call(h.mgrHwnd)
+		h.mgrHwnd = 0
+	}
+	if h.msgHwnd != 0 {
+		_, _, _ = procDestroyWindow.Call(h.msgHwnd)
+		h.msgHwnd = 0
+	}
+}
+
+func (h *winHost) Quit() {
+	h.dispatchUI(func() {
+		if h.quitting {
+			return
+		}
+		h.quitting = true
+		_, _, _ = procPostQuitMessage.Call(0)
+	})
+}
+
+func (h *winHost) ShowManager(focusWidgetID string, openAdd bool) {
+	h.dispatchUI(func() {
+		if h.mgrHwnd == 0 {
+			if err := h.ensureManagerWindow(focusWidgetID, openAdd); err != nil {
+				showFatalError("Scripted", err.Error())
+			}
+			return
+		}
+		h.mgrVisible = true
+		moveWindowToActiveDesktop(h.mgrHwnd, 0)
+		iconic, _, _ := procIsIconic.Call(h.mgrHwnd)
+		if iconic != 0 {
+			_, _, _ = procShowWindow.Call(h.mgrHwnd, swRestore)
+		} else {
+			_, _, _ = procShowWindow.Call(h.mgrHwnd, swShow)
+		}
+		_, _, _ = procSetForegroundWindow.Call(h.mgrHwnd)
+		if h.mgrChromium != nil {
+			_ = h.mgrChromium.Show()
+			h.mgrChromium.Resize()
+			h.mgrChromium.Focus()
+			if openAdd {
+				h.mgrChromium.Eval("window.__scriptedOpenAdd && window.__scriptedOpenAdd();")
+			} else if focusWidgetID != "" {
+				h.mgrChromium.Eval(fmt.Sprintf("window.__scriptedFocusWidget && window.__scriptedFocusWidget(%q);", focusWidgetID))
+			}
+		}
+	})
+}
+
+func (h *winHost) HideManager() {
+	h.dispatchUI(func() {
+		if h.mgrHwnd == 0 {
+			return
+		}
+		h.mgrVisible = false
+		if h.mgrChromium != nil {
+			_ = h.mgrChromium.Hide()
+		}
+		_, _, _ = procShowWindow.Call(h.mgrHwnd, swHide)
+	})
+}
+
+func (h *winHost) PushManagerState() {
+	// Manager receives live updates via SSE /api/events; no extra Eval needed.
+}
+
+func (h *winHost) SyncWidget(w WidgetConfig) {
+	h.dispatchUI(func() {
+		h.createOrUpdateWidgetUI(w)
+	})
+}
+
+func (h *winHost) RemoveWidget(id string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.destroy()
+			delete(h.widgets, id)
+		}
+	})
+}
+
+func (h *winHost) RefreshWidget(id string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.triggerRefresh()
+		}
+	})
+}
+
+func (h *winHost) FocusWidget(id string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.highlightPulse(5 * time.Second)
+		}
+	})
+}
+
+func (h *winHost) CenterWidget(id string, x, y int) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.cfg.X = x
+			ww.cfg.Y = y
+			ww.cfg.HasPosition = true
+			ww.cfg.Visible = true
+			ref := uintptr(0)
+			if h.mgrVisible {
+				ref = h.mgrHwnd
+			}
+			moveWindowToActiveDesktop(ww.hwnd, ref)
+			_, _, _ = procSetWindowPos.Call(
+				ww.hwnd,
+				hwndTop,
+				uintptr(x), uintptr(y),
+				uintptr(ww.cfg.Width), uintptr(ww.cfg.Height),
+				swpNoActivate|swpShowWindow,
+			)
+			_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
+			if ww.chromium != nil {
+				_ = ww.chromium.Show()
+				ww.chromium.Resize()
+			}
+			ww.applyVisualStyle()
+			ww.highlightPulse(5 * time.Second)
+		}
+	})
+}
+
+func (h *winHost) StartWidgetDrag(id string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.startDrag()
+		}
+	})
+}
+
+func (h *winHost) StartWidgetResize(id string, edge string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.startResize(edge)
+		}
+	})
+}
+
+func (h *winHost) ShowWidgetContextMenu(id string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			ww.showContextMenu()
+		}
+	})
+}
+
+func (h *winHost) OpenScriptFileDialog() ([]string, bool) {
+	return openScriptFilesDialog(h.mgrHwnd, h.ctrl.store.ScriptsDir())
+}
+
+func (h *winHost) OpenURL(rawURL string) error {
+	return openURLWindows(rawURL)
+}
+
+func (h *winHost) RunCommand(command string, args string) error {
+	return runCommandWindows(command, args)
+}
+
+func (h *winHost) RevealInFileManager(path string) error {
+	return revealInExplorer(path)
+}
+
+func (h *winHost) SetAutoStart(enabled bool) error {
+	return setStartWithWindows(enabled)
+}
+
+func (h *winHost) ApplyTheme(theme string) {
+	h.dispatchUI(func() {
+		h.applyThemeUI(theme)
+	})
+}
+
+func (h *winHost) applyThemeUI(theme string) {
+	dark := theme == "dark" || (theme == "system" && isWindowsDarkMode())
+	setWindowDarkMode(h.mgrHwnd, dark)
+	if h.mgrChromium != nil {
+		if ctrl := h.mgrChromium.GetController(); ctrl != nil {
+			if ctrl2 := ctrl.GetICoreWebView2Controller2(); ctrl2 != nil {
+				col := edge.COREWEBVIEW2_COLOR{A: 255, R: 18, G: 22, B: 31}
+				if !dark {
+					col = edge.COREWEBVIEW2_COLOR{A: 255, R: 241, G: 245, B: 249}
+				}
+				_ = ctrl2.PutDefaultBackgroundColor(col)
+			}
+		}
+	}
+}
+
+func (h *winHost) IsSystemDark() bool {
+	return isWindowsDarkMode()
+}
+
+func (h *winHost) ScreenMetrics() (int, int, float64) {
+	sw, _, _ := procGetSystemMetrics.Call(smCxScreen)
+	sh, _, _ := procGetSystemMetrics.Call(smCyScreen)
+	scale := 1.0
+	if procGetDpiForSystem.Find() == nil {
+		dpi, _, _ := procGetDpiForSystem.Call()
+		if dpi > 0 {
+			scale = float64(dpi) / 96.0
+		}
+	}
+	return int(sw), int(sh), scale
+}
+
+func (h *winHost) ActiveWorkArea() (int, int, int, int) {
+	ref := uintptr(0)
+	if h.mgrHwnd != 0 && h.mgrVisible {
+		ref = h.mgrHwnd
+	}
+	return getActiveMonitorWorkArea(ref)
+}
+
+func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	h := activeWinHost
+	if h != nil {
+		switch msg {
+		case wmAppShowManager:
+			h.ShowManager("", false)
+			return 0
+
+		case wmTrayCallback:
+			switch lp {
+			case wmLButtonUp, wmLButtonDblClk:
+				h.ShowManager("", false)
+			case wmRButtonUp:
+				cfg := h.ctrl.store.GetSettings()
+				cmd := showTrayMenu(hwnd, cfg.AllWidgetsHidden, cfg.AllWidgetsLocked)
+				switch cmd {
+				case trayCmdOpen:
+					h.ShowManager("", false)
+				case trayCmdAddWidget:
+					h.ShowManager("", true)
+				case trayCmdRefreshAll:
+					go h.ctrl.RefreshAll()
+				case trayCmdToggleHide:
+					go h.ctrl.ToggleAllWidgetsHidden()
+				case trayCmdToggleLock:
+					go h.ctrl.ToggleAllWidgetsLocked()
+				case trayCmdExit:
+					h.Quit()
+				}
+			}
+			return 0
+
+		case wmPowerBroadcast:
+			if wp == pbtApmResumeAutomatic || wp == pbtApmResumeSuspend {
+				go func() {
+					time.Sleep(3 * time.Second)
+					h.ctrl.RefreshAll()
+				}()
+			}
+			return 1
+		}
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	return r
+}
+
+func mgrWndProc(hwnd, msg, wp, lp uintptr) uintptr {
+	h := activeWinHost
+	if h != nil && hwnd == h.mgrHwnd {
+		switch msg {
+		case wmMove, wmMoving:
+			if h.mgrChromium != nil {
+				_ = h.mgrChromium.NotifyParentWindowPositionChanged()
+			}
+			return 0
+		case wmSize:
+			if h.mgrChromium != nil {
+				h.mgrChromium.Resize()
+			}
+			return 0
+		case wmActivate:
+			if wp != waInactive && h.mgrChromium != nil {
+				h.mgrChromium.Focus()
+			}
+			return 0
+		case wmGetMinMaxInfo:
+			mmi := (*minMaxInfo)(unsafe.Pointer(lp))
+			mmi.PtMinTrackSize = winPoint{X: 860, Y: 560}
+			return 0
+		case wmDropFiles:
+			h.handleManagerFileDrop(wp)
+			return 0
+		case wmClose:
+			// Close button hides Manager to the system tray; widgets stay running!
+			h.HideManager()
+			return 0
+		}
+	}
+	r, _, _ := procDefWindowProcW.Call(hwnd, msg, wp, lp)
+	return r
+}
+
+func (h *winHost) handleManagerFileDrop(hDrop uintptr) {
+	defer procDragFinish.Call(hDrop)
+	count, _, _ := procDragQueryFileW.Call(hDrop, 0xFFFFFFFF, 0, 0)
+	if count == 0 {
+		return
+	}
+	var paths []string
+	for i := uintptr(0); i < count; i++ {
+		nChars, _, _ := procDragQueryFileW.Call(hDrop, i, 0, 0)
+		if nChars == 0 {
+			continue
+		}
+		buf := make([]uint16, nChars+1)
+		_, _, _ = procDragQueryFileW.Call(hDrop, i, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		p := syscall.UTF16ToString(buf)
+		if strings.HasSuffix(strings.ToLower(p), ".js") {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) > 0 {
+		go func() {
+			imported := 0
+			for _, p := range paths {
+				if _, err := h.ctrl.store.ImportScriptFile(p); err == nil {
+					imported++
+				}
+			}
+			if imported > 0 {
+				h.ctrl.AppendLog("", "system", "info", fmt.Sprintf("Imported %d script(s) via drag-and-drop", imported))
+				h.ctrl.broadcast(SSEEvent{Type: "state"})
+			}
+		}()
+	}
+}

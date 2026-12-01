@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scripted — Desktop Widgets</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <rect x="2.5" y="2.5" width="8.5" height="8.5" rx="2.5" fill="url(#g1)"/>
+            <rect x="13" y="2.5" width="8.5" height="8.5" rx="2.5" stroke="#38bdf8" stroke-width="2"/>
+            <rect x="2.5" y="13" width="19" height="8.5" rx="2.5" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" stroke-width="1.8"/>
+            <path d="M6.5 17.25h6M15 17.25h2.5" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round"/>
+            <defs>
+              <linearGradient id="g1" x1="2.5" y1="2.5" x2="11" y2="11" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#22d3ee"/><stop offset="1" stop-color="#6366f1"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </span>
+        <span class="brand-title">Scripted</span>
+        <span class="brand-badge">Desktop Widgets</span>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="widgets">Widgets <span class="badge" id="badge-widgets">0</span></button>
+        <button class="tab" data-tab="scripts">Scripts <span class="badge" id="badge-scripts">0</span></button>
+        <button class="tab" data-tab="console">Console <span class="badge" id="badge-logs">0</span></button>
+        <button class="tab" data-tab="settings">Settings</button>
+      </nav>
+
+      <div class="top-actions">
+        <button class="btn btn-icon" id="btn-refresh-all" title="Refresh All Widgets">↻</button>
+        <button class="btn btn-icon" id="btn-toggle-hide" title="Hide / Show All Widgets">👁</button>
+        <button class="btn btn-icon" id="btn-toggle-lock" title="Lock / Unlock All Widgets">🔓</button>
+        <button class="btn btn-primary" id="btn-add-widget">+ Add Widget</button>
+      </div>
+    </header>
+
+    <main class="main-area">
+      <!-- WIDGETS TAB -->
+      <section class="tab-panel active" id="tab-widgets">
+        <div class="split-view">
+          <div class="list-pane">
+            <div class="pane-header">
+              <span class="pane-title">Active Desktop Widgets</span>
+              <span class="pane-hint" id="widgets-hint">Drag widgets to move · Drag edges to resize</span>
+            </div>
+            <div class="card-list" id="widget-list"></div>
+          </div>
+
+          <div class="detail-pane" id="widget-editor-pane">
+            <div class="empty-detail" id="widget-empty-detail">
+              <div class="empty-icon">▣</div>
+              <h3>No Widget Selected</h3>
+              <p>Select a widget on the left to configure its script, size format, click action, and placement — or click <strong>+ Add Widget</strong> to place a new Scriptable widget on your desktop.</p>
+              <button class="btn btn-primary" id="btn-empty-add">+ Add Your First Widget</button>
+            </div>
+
+            <form class="editor-form hidden" id="widget-form">
+              <div class="editor-header">
+                <div>
+                  <h2 id="editor-heading">Edit Widget</h2>
+                  <span class="editor-sub" id="editor-status-line"></span>
+                </div>
+                <div class="editor-header-actions">
+                  <button type="button" class="btn btn-ghost" id="btn-w-center" title="Move to active desktop & center on screen">Center Widget</button>
+                  <button type="button" class="btn btn-ghost" id="btn-w-focus" title="Highlight on Desktop">Locate</button>
+                  <button type="button" class="btn btn-ghost" id="btn-w-refresh" title="Run Script Now">Refresh</button>
+                  <button type="button" class="btn btn-ghost" id="btn-w-dup" title="Duplicate Widget">Duplicate</button>
+                  <button type="button" class="btn btn-danger" id="btn-w-delete">Remove</button>
+                </div>
+              </div>
+
+              <div class="editor-body">
+                <!-- Live Preview Box -->
+                <div class="preview-card">
+                  <div class="preview-bar">
+                    <span class="section-label">LIVE PREVIEW</span>
+                    <div class="preview-meta">
+                      <span id="preview-dims">360 × 169</span>
+                      <button type="button" class="btn-mini" id="btn-preview-reload">Reload Preview</button>
+                    </div>
+                  </div>
+                  <div class="preview-stage" id="widget-preview-stage">
+                    <iframe id="widget-preview-frame" title="Widget Preview"></iframe>
+                  </div>
+                </div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Widget Label</span>
+                    <input type="text" id="f-name" placeholder="e.g. VPS Dashboard">
+                  </label>
+
+                  <div class="field">
+                    <span>Scriptable Script</span>
+                    <div class="inline-row">
+                      <select id="f-script"></select>
+                      <button type="button" class="btn" id="btn-inline-import">Import .js</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="field">
+                  <span>Size Format <small class="muted">(preserved when dynamically resizing on desktop)</small></span>
+                  <div class="size-grid" id="f-size-grid"></div>
+                </div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Click Action</span>
+                    <select id="f-click-type">
+                      <option value="refresh">Refresh Widget</option>
+                      <option value="url">Open URL in Browser</option>
+                      <option value="command">Run Command / App</option>
+                      <option value="manager">Open Scripted Manager</option>
+                      <option value="none">Do Nothing</option>
+                    </select>
+                  </label>
+
+                  <label class="field">
+                    <span>Widget Parameter <small class="muted">(args.widgetParameter)</small></span>
+                    <input type="text" id="f-param" placeholder="Optional string passed to script">
+                  </label>
+                </div>
+
+                <div class="click-extra hidden" id="click-url-box">
+                  <label class="field">
+                    <span>Target URL</span>
+                    <input type="url" id="f-click-url" placeholder="https://vps.kreft.us">
+                  </label>
+                  <label class="check-row">
+                    <input type="checkbox" id="f-prefer-script-url">
+                    <span>Prefer URL set inside script (<code>widget.url</code> or tapped element <code>.url</code>)</span>
+                  </label>
+                </div>
+
+                <div class="click-extra hidden" id="click-cmd-box">
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>Command / Program</span>
+                      <input type="text" id="f-click-cmd" placeholder="e.g. wt  or  powershell.exe">
+                    </label>
+                    <label class="field">
+                      <span>Arguments</span>
+                      <div class="inline-row">
+                        <input type="text" id="f-click-args" placeholder="e.g. ssh racknerd">
+                        <button type="button" class="btn" id="btn-test-cmd">Test</button>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Refresh Schedule</span>
+                    <select id="f-refresh-mode">
+                      <option value="auto">Auto (honor script refreshAfterDate)</option>
+                      <option value="interval">Fixed Interval</option>
+                      <option value="manual">Manual Only</option>
+                    </select>
+                  </label>
+
+                  <label class="field" id="refresh-sec-wrap">
+                    <span>Refresh / Fallback Interval</span>
+                    <select id="f-refresh-sec">
+                      <option value="30">Every 30 seconds</option>
+                      <option value="60">Every 1 minute</option>
+                      <option value="300">Every 5 minutes</option>
+                      <option value="600">Every 10 minutes</option>
+                      <option value="900">Every 15 minutes</option>
+                      <option value="1800">Every 30 minutes</option>
+                      <option value="3600">Every 1 hour</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="divider"></div>
+                <div class="section-label">DESKTOP WINDOW &amp; RESIZE BEHAVIOR</div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Window Layer</span>
+                    <select id="f-zorder">
+                      <option value="desktop">Desktop (Behind Apps)</option>
+                      <option value="normal">Normal Window</option>
+                      <option value="topmost">Always on Top</option>
+                    </select>
+                  </label>
+
+                  <label class="field">
+                    <span>Corner Style</span>
+                    <select id="f-corners">
+                      <option value="auto">Auto (iOS Rounded)</option>
+                      <option value="compact">Compact</option>
+                      <option value="square">Square</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="form-grid">
+                  <label class="field">
+                    <span>Opacity: <strong id="f-opacity-val">100%</strong></span>
+                    <input type="range" id="f-opacity" min="30" max="100" step="5" value="100">
+                  </label>
+
+                  <div class="field">
+                    <span>Current Desktop Size</span>
+                    <div class="inline-row">
+                      <span class="pill-metric" id="f-cur-geom">Auto</span>
+                      <button type="button" class="btn" id="btn-w-reset-size">Reset 100%</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="check-group">
+                  <label class="check-row">
+                    <input type="checkbox" id="f-lock-aspect" checked>
+                    <span>Lock aspect ratio when resizing <small class="muted">(hold Shift while dragging an edge to temporarily free-stretch)</small></span>
+                  </label>
+                  <label class="check-row">
+                    <input type="checkbox" id="f-locked">
+                    <span>Lock position &amp; size on desktop</span>
+                  </label>
+                  <label class="check-row">
+                    <input type="checkbox" id="f-visible" checked>
+                    <span>Visible on desktop</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="editor-footer">
+                <button type="button" class="btn btn-ghost" id="btn-w-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary" id="btn-w-save">Save &amp; Apply</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCRIPTS TAB -->
+      <section class="tab-panel" id="tab-scripts">
+        <div class="split-view">
+          <div class="list-pane">
+            <div class="pane-header">
+              <span class="pane-title">Script Library</span>
+              <div class="inline-row">
+                <button class="btn-mini" id="btn-import-scripts">Import .js</button>
+                <button class="btn-mini btn-accent" id="btn-new-script">+ New</button>
+              </div>
+            </div>
+            <div class="drop-hint">Drop <code>.js</code> Scriptable files anywhere in this window to import</div>
+            <div class="card-list" id="script-list"></div>
+          </div>
+
+          <div class="detail-pane script-detail">
+            <div class="editor-header">
+              <div class="inline-row">
+                <input type="text" id="s-name" class="script-name-input" placeholder="my-widget.js">
+                <span class="muted" id="s-dirty-flag"></span>
+              </div>
+              <div class="editor-header-actions">
+                <select id="s-preview-size" class="compact-select" title="Test Preview Size"></select>
+                <button type="button" class="btn" id="btn-s-test">Test Preview</button>
+                <button type="button" class="btn btn-primary" id="btn-s-save">Save (Ctrl+S)</button>
+                <button type="button" class="btn btn-ghost" id="btn-s-add-widget">+ Add to Desktop</button>
+                <button type="button" class="btn btn-danger" id="btn-s-delete">Delete</button>
+              </div>
+            </div>
+            <div class="script-workspace">
+              <textarea id="s-code" spellcheck="false" placeholder="// Write or paste a Scriptable widget script here..."></textarea>
+              <div class="script-preview-drawer hidden" id="s-preview-drawer">
+                <div class="preview-bar">
+                  <span class="section-label">SCRIPT TEST PREVIEW</span>
+                  <button type="button" class="btn-mini" id="btn-s-close-preview">Close</button>
+                </div>
+                <div class="preview-stage tall">
+                  <iframe id="script-preview-frame" title="Script Test Preview"></iframe>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CONSOLE TAB -->
+      <section class="tab-panel" id="tab-console">
+        <div class="console-shell">
+          <div class="pane-header">
+            <div class="inline-row">
+              <span class="pane-title">Script Console &amp; Diagnostics</span>
+              <select id="log-filter" class="compact-select">
+                <option value="all">All Levels</option>
+                <option value="error">Errors Only</option>
+                <option value="warn">Warnings &amp; Errors</option>
+              </select>
+            </div>
+            <button class="btn" id="btn-clear-logs">Clear Logs</button>
+          </div>
+          <div class="log-list" id="log-list"></div>
+        </div>
+      </section>
+
+      <!-- SETTINGS TAB -->
+      <section class="tab-panel" id="tab-settings">
+        <div class="settings-shell">
+          <div class="settings-card">
+            <h3>Appearance &amp; Startup</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span>Manager Theme</span>
+                <select id="set-theme">
+                  <option value="dark">Dark</option>
+                  <option value="light">Light</option>
+                  <option value="system">Follow Windows</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Desktop Grid Snap</span>
+                <select id="set-snap">
+                  <option value="0">Off (Free positioning)</option>
+                  <option value="8">8 px grid</option>
+                  <option value="16">16 px grid</option>
+                </select>
+              </label>
+            </div>
+            <div class="check-group">
+              <label class="check-row">
+                <input type="checkbox" id="set-autostart">
+                <span>Start Scripted automatically when Windows starts</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="set-minimized">
+                <span>Always hide Manager on launch (by default, Manager auto-hides once you have at least one widget)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Storage &amp; Portability</h3>
+            <p class="muted">Scripted stores widgets, settings, imported scripts, and sandboxed <code>FileManager</code> caches together in your data folder.</p>
+            <div class="storage-path" id="set-storage-dir"></div>
+            <div class="inline-row" style="margin-top: 12px;">
+              <button class="btn" id="btn-open-data">Open Data Folder</button>
+              <button class="btn" id="btn-open-scripts">Open Scripts Folder</button>
+            </div>
+          </div>
+
+          <div class="settings-card danger-zone">
+            <h3>Application</h3>
+            <p class="muted">Closing this window keeps Scripted running in the system tray so your desktop widgets stay live. Use Exit to shut down completely.</p>
+            <div class="inline-row" style="margin-top: 10px;">
+              <button class="btn btn-primary" id="btn-save-settings">Save Settings</button>
+              <button class="btn btn-danger" id="btn-quit-app">Exit Scripted</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drop-overlay hidden" id="drop-overlay">
+    <div class="drop-overlay-card">
+      <div class="drop-overlay-icon">⬇</div>
+      <div class="drop-overlay-title">Drop Scriptable <code>.js</code> Files to Import</div>
+      <div class="drop-overlay-sub">Imported scripts will be added to your library and ready to place on the desktop</div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

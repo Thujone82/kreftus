@@ -1,0 +1,49 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+func TestLocalServerAuthAndState(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewAppController(st)
+	srv, err := StartLocalServer(ctrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Unauthenticated request to /api/state must be rejected
+	resp, err := http.Get(srv.baseURL + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	}
+
+	// Authenticated request must succeed
+	req, _ := http.NewRequest("GET", srv.baseURL+"/api/state", nil)
+	req.Header.Set("X-Scripted-Token", srv.Token())
+	resp2, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with token, got %d", resp2.StatusCode)
+	}
+	var snap AppSnapshot
+	if err := json.NewDecoder(resp2.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode AppSnapshot: %v", err)
+	}
+	if len(snap.SizeFormats) != len(SizeFormats) {
+		t.Fatalf("expected %d size formats, got %d", len(SizeFormats), len(snap.SizeFormats))
+	}
+}

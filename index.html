@@ -6,8 +6,8 @@
     <title>KREFT.US PROJECTS</title>
     
     <!-- SEO Meta Tags -->
-    <meta name="description" content="KREFT.US — web apps and CLI tools: Forecast &amp; GetForecast weather, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
-    <meta name="keywords" content="web applications, CLI tools, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
+    <meta name="description" content="KREFT.US — web apps, desktop apps, and CLI tools: Scripted desktop Scriptable widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
+    <meta name="keywords" content="web applications, desktop applications, CLI tools, Scripted, Scriptable Windows widgets, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
     <meta name="author" content="Thujone82">
     <meta name="robots" content="index, follow">
     <meta name="language" content="English">
@@ -15,7 +15,7 @@
     
     <!-- Open Graph Meta Tags for Social Media -->
     <meta property="og:title" content="KREFT.US PROJECTS">
-    <meta property="og:description" content="Web apps and CLI tools: Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
+    <meta property="og:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://kreft.us">
     <meta property="og:site_name" content="KREFT.US">
@@ -25,7 +25,7 @@
     <!-- Twitter Card Meta Tags -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="KREFT.US PROJECTS">
-    <meta name="twitter:description" content="Web apps and CLI tools: Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
+    <meta name="twitter:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
     <meta name="twitter:image" content="https://kreft.us/forecast/icons/dark-icon-512.png">
     
     <!-- Additional SEO Meta Tags -->
@@ -352,6 +352,13 @@
                 },
                 {
                     "@type": "SoftwareApplication",
+                    "name": "Scripted",
+                    "description": "Lightweight Windows desktop app in Go bringing iOS Scriptable JavaScript widgets to the desktop. Features a system tray manager, borderless drag-and-resize widget windows that scale dynamically while keeping their chosen size format, configurable click actions, CORS-free Go HTTP proxy, sandboxed synchronous FileManager, DPAPI Keychain, and built-in vector SF Symbols.",
+                    "url": "https://kreft.us/scripted/",
+                    "applicationCategory": "DesktopEnhancementApplication"
+                },
+                {
+                    "@type": "SoftwareApplication",
                     "name": "GetForecast",
                     "description": "PowerShell script for detailed weather information using National Weather Service API. Features geocoding, temperature trends, wind gusts, nearby NIFC wildfire info (-wf radius), optional AirNow AQI, and interactive display modes.",
                     "url": "https://kreft.us/gf/",
@@ -649,9 +656,29 @@
             </tbody>
         </table>
 
-        <h2 style="text-align: center; margin-top: 3rem; border-bottom: 1px solid #ccc; padding-bottom: 0.5rem;">CLI Applications</h2>
+        <h2 style="text-align: center; margin-top: 3rem; border-bottom: 1px solid #ccc; padding-bottom: 0.5rem;">Desktop and CLI</h2>
         <table>
             <tbody>
+                <tr class="project-row" onclick="window.location.href='./scripted/';">
+                    <td class="project-image-cell">
+                        <a href="./scripted/" tabindex="-1">
+                            <img src="./images/scripted.png" alt="Scripted desktop widget manager and live Scriptable widget screenshot" loading="lazy">
+                        </a>
+                    </td>
+                    <td class="project-text-cell">
+                        <div>
+                            <h2>Scripted v1.0</h2>
+                            <p class="project-intro">Lightweight Windows desktop app written in Go (zero console window, Edge WebView2) that brings iOS <a href="https://docs.scriptable.app/" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Scriptable</a> JavaScript widgets to your desktop.</p>
+                            <ul class="project-details">
+                                <li><b>System Tray &amp; Borderless Widgets:</b> Lives in the system tray (auto-hides the Manager on launch once widgets are configured) and renders chromeless, rounded desktop widgets hidden from the Taskbar and Alt+Tab.</li>
+                                <li><b>Drag, Dynamic-Stretch Resize &amp; Click Actions:</b> Smooth drag positioning, 8-edge scaling that stretches contents while preserving the chosen size format (Small through Extra Large Portrait &amp; Lock Screen), and per-widget click actions (Refresh, Open URL, Run Command/App, Manager).</li>
+                                <li><b>Virtual Desktops &amp; Recovery:</b> Spawns on your active monitor and Virtual Desktop, with <b>Locate</b> (surfaces buried widgets for 5 seconds) and <b>Center Widget</b> recovery.</li>
+                                <li><b>Scriptable Runtime:</b> Top-level <code>await</code>, <code>ListWidget</code>/<code>WidgetStack</code>, HiDPI Canvas <code>DrawContext</code>, built-in vector <code>SFSymbol</code> library, CORS-free Go <code>Request</code> proxy, persistent sandboxed <code>FileManager</code>, and DPAPI <code>Keychain</code>.</li>
+                            </ul>
+                            <p class="project-readme-link"><a href="./go/scripted/README.html" onclick="event.stopPropagation()">Full documentation (README)</a></p>
+                        </div>
+                    </td>
+                </tr>
                 <tr class="project-row" onclick="window.location.href='./gf/';">
                     <td class="project-image-cell">
                         <a href="./gf/" tabindex="-1">

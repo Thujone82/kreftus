@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Scripted Widget</title>
+  <link rel="stylesheet" href="widget.css">
+</head>
+<body>
+  <div id="viewport">
+    <div id="stage">
+      <div id="loading-state">
+        <div class="spinner"></div>
+        <span>Loading widget...</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive borderless resize zones (active when unlocked) -->
+  <div id="resize-layer">
+    <div class="rz rz-n" data-edge="n"></div>
+    <div class="rz rz-s" data-edge="s"></div>
+    <div class="rz rz-w" data-edge="w"></div>
+    <div class="rz rz-e" data-edge="e"></div>
+    <div class="rz rz-nw" data-edge="nw"></div>
+    <div class="rz rz-ne" data-edge="ne"></div>
+    <div class="rz rz-sw" data-edge="sw"></div>
+    <div class="rz rz-se" data-edge="se"></div>
+    <div class="grip-hint" aria-hidden="true"></div>
+  </div>
+
+  <div id="highlight-ring"></div>
+
+  <script src="sfsymbols.js"></script>
+  <script src="scriptable.js"></script>
+  <script src="host.js"></script>
+</body>
+</html>
