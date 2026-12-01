@@ -430,7 +430,12 @@ func (h *winHost) CenterWidget(id string, x, y int) {
 			if h.mgrVisible {
 				ref = h.mgrHwnd
 			}
-			moveWindowToActiveDesktop(ww.hwnd, ref)
+			if !ww.cfg.AllDesktops {
+				if deskID := moveWindowToActiveDesktop(ww.hwnd, ref); deskID != "" {
+					ww.cfg.DesktopID = deskID
+					go func(wid, did string) { _ = h.ctrl.store.UpdateWidgetDesktopID(wid, did) }(id, deskID)
+				}
+			}
 			_, _, _ = procSetWindowPos.Call(
 				ww.hwnd,
 				hwndTop,
@@ -439,6 +444,9 @@ func (h *winHost) CenterWidget(id string, x, y int) {
 				swpNoActivate|swpShowWindow,
 			)
 			_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
+			if !ww.cfg.AllDesktops {
+				removeWindowFromTaskbar(ww.hwnd)
+			}
 			if ww.chromium != nil {
 				_ = ww.chromium.Show()
 				ww.chromium.Resize()

@@ -274,6 +274,7 @@ func (c *AppController) DuplicateWidget(id string) (WidgetConfig, error) {
 	}
 	dup := orig
 	dup.ID = ""
+	dup.DesktopID = ""
 	dup.Name = orig.Name + " (Copy)"
 	dup.X = orig.X + 28
 	dup.Y = orig.Y + 28

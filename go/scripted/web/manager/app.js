@@ -264,6 +264,7 @@
 
     $("f-lock-aspect").checked = w.lockAspectRatio !== false;
     $("f-locked").checked = Boolean(w.locked);
+    $("f-all-desktops").checked = Boolean(w.allDesktops);
     $("f-visible").checked = w.visible !== false;
 
     if (forceReloadPreview) {
@@ -330,6 +331,7 @@
       opacity: (parseInt($("f-opacity").value, 10) || 100) / 100,
       lockAspectRatio: $("f-lock-aspect").checked,
       locked: $("f-locked").checked,
+      allDesktops: $("f-all-desktops").checked,
       visible: $("f-visible").checked,
     });
 

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"runtime"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -409,14 +411,68 @@ var (
 	clsidVirtualDesktopManager = comGUID{0xAA509086, 0x5CA9, 0x4C25, [8]byte{0x8F, 0x95, 0x58, 0x9D, 0x3C, 0x07, 0xB4, 0x8A}}
 	// IID_IVirtualDesktopManager = {A5CD92FF-29BE-454C-8D04-D82879FB3F1B}
 	iidVirtualDesktopManager = comGUID{0xA5CD92FF, 0x29BE, 0x454C, [8]byte{0x8D, 0x04, 0xD8, 0x28, 0x79, 0xFB, 0x3F, 0x1B}}
+	// CLSID_TaskbarList = {56FDF344-FD6D-11d0-958A-006097C9A090}
+	clsidTaskbarList = comGUID{0x56FDF344, 0xFD6D, 0x11D0, [8]byte{0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}}
+	// IID_ITaskbarList = {56FDF342-FD6D-11d0-958A-006097C9A090}
+	iidTaskbarList = comGUID{0x56FDF342, 0xFD6D, 0x11D0, [8]byte{0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90}}
 )
 
-// moveWindowToActiveDesktop moves targetHwnd onto the active Windows Virtual Desktop
-// (matching refHwnd's desktop when available). Works cleanly for both normal and WS_EX_TOOLWINDOW windows.
-func moveWindowToActiveDesktop(targetHwnd, refHwnd uintptr) {
-	if targetHwnd == 0 {
+func (g comGUID) isZero() bool {
+	return g.Data1 == 0 && g.Data2 == 0 && g.Data3 == 0 && g.Data4 == [8]byte{}
+}
+
+func (g comGUID) String() string {
+	return fmt.Sprintf("{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+		g.Data1, g.Data2, g.Data3,
+		g.Data4[0], g.Data4[1],
+		g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7])
+}
+
+func parseComGUID(s string) (comGUID, bool) {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(s, "{")
+	s = strings.TrimSuffix(s, "}")
+	var g comGUID
+	var d4 [8]uint32
+	n, err := fmt.Sscanf(s, "%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+		&g.Data1, &g.Data2, &g.Data3,
+		&d4[0], &d4[1], &d4[2], &d4[3], &d4[4], &d4[5], &d4[6], &d4[7])
+	if err != nil || n != 11 {
+		return comGUID{}, false
+	}
+	for i := 0; i < 8; i++ {
+		g.Data4[i] = byte(d4[i])
+	}
+	return g, !g.isZero()
+}
+
+// removeWindowFromTaskbar uses ITaskbarList::DeleteTab to hide a per-desktop widget from
+// the Windows Taskbar WITHOUT setting WS_EX_TOOLWINDOW (which would pin it to all desktops).
+func removeWindowFromTaskbar(hwnd uintptr) {
+	if hwnd == 0 {
 		return
 	}
+	var tbl uintptr
+	hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidTaskbarList)),
+		0,
+		1, // CLSCTX_INPROC_SERVER
+		uintptr(unsafe.Pointer(&iidTaskbarList)),
+		uintptr(unsafe.Pointer(&tbl)),
+	)
+	if hr != 0 || tbl == 0 {
+		return
+	}
+	vtbl := (*[8]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(tbl))))
+	defer syscall.SyscallN(vtbl[2], tbl) // Release
+	hrInit, _, _ := syscall.SyscallN(vtbl[3], tbl)
+	if hrInit != 0 {
+		return
+	}
+	_, _, _ = syscall.SyscallN(vtbl[5], tbl, hwnd) // DeleteTab
+}
+
+func openVirtualDesktopManager() (uintptr, *[6]uintptr) {
 	var vdm uintptr
 	hr, _, _ := procCoCreateInstance.Call(
 		uintptr(unsafe.Pointer(&clsidVirtualDesktopManager)),
@@ -426,16 +482,65 @@ func moveWindowToActiveDesktop(targetHwnd, refHwnd uintptr) {
 		uintptr(unsafe.Pointer(&vdm)),
 	)
 	if hr != 0 || vdm == 0 {
-		return
+		return 0, nil
 	}
 	vtbl := (*[6]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(vdm))))
+	return vdm, vtbl
+}
+
+// getWindowDesktopID returns the Virtual Desktop GUID string for hwnd, or "" if unavailable.
+func getWindowDesktopID(hwnd uintptr) string {
+	if hwnd == 0 {
+		return ""
+	}
+	vdm, vtbl := openVirtualDesktopManager()
+	if vdm == 0 {
+		return ""
+	}
+	defer syscall.SyscallN(vtbl[2], vdm)
+	var guid comGUID
+	hr, _, _ := syscall.SyscallN(vtbl[4], vdm, hwnd, uintptr(unsafe.Pointer(&guid)))
+	if hr != 0 || guid.isZero() {
+		return ""
+	}
+	return guid.String()
+}
+
+// moveWindowToDesktopGUID moves targetHwnd onto a specific saved Virtual Desktop GUID.
+func moveWindowToDesktopGUID(targetHwnd uintptr, guidStr string) bool {
+	if targetHwnd == 0 || guidStr == "" {
+		return false
+	}
+	guid, ok := parseComGUID(guidStr)
+	if !ok {
+		return false
+	}
+	vdm, vtbl := openVirtualDesktopManager()
+	if vdm == 0 {
+		return false
+	}
+	defer syscall.SyscallN(vtbl[2], vdm)
+	hr, _, _ := syscall.SyscallN(vtbl[5], vdm, targetHwnd, uintptr(unsafe.Pointer(&guid)))
+	return hr == 0
+}
+
+// moveWindowToActiveDesktop moves targetHwnd onto the active Windows Virtual Desktop
+// (matching refHwnd's desktop when available) and returns the resulting desktop GUID if known.
+func moveWindowToActiveDesktop(targetHwnd, refHwnd uintptr) string {
+	if targetHwnd == 0 {
+		return ""
+	}
+	vdm, vtbl := openVirtualDesktopManager()
+	if vdm == 0 {
+		return ""
+	}
 	defer syscall.SyscallN(vtbl[2], vdm) // IUnknown::Release
 
 	var targetDesktop comGUID
 	hasTargetDesktop := false
 	if refHwnd != 0 {
 		hrGet, _, _ := syscall.SyscallN(vtbl[4], vdm, refHwnd, uintptr(unsafe.Pointer(&targetDesktop)))
-		if hrGet == 0 {
+		if hrGet == 0 && !targetDesktop.isZero() {
 			hasTargetDesktop = true
 		}
 	}
@@ -445,39 +550,34 @@ func moveWindowToActiveDesktop(targetHwnd, refHwnd uintptr) {
 		var curDesktop comGUID
 		hrCur, _, _ := syscall.SyscallN(vtbl[4], vdm, targetHwnd, uintptr(unsafe.Pointer(&curDesktop)))
 		if hrCur == 0 && curDesktop == targetDesktop {
-			return
+			return curDesktop.String()
+		}
+		hrMove, _, _ := syscall.SyscallN(vtbl[5], vdm, targetHwnd, uintptr(unsafe.Pointer(&targetDesktop)))
+		if hrMove == 0 {
+			return targetDesktop.String()
 		}
 	} else {
 		var onCur int32
 		hrOn, _, _ := syscall.SyscallN(vtbl[3], vdm, targetHwnd, uintptr(unsafe.Pointer(&onCur)))
 		if hrOn == 0 && onCur != 0 {
-			return
+			var cur comGUID
+			if hrG, _, _ := syscall.SyscallN(vtbl[4], vdm, targetHwnd, uintptr(unsafe.Pointer(&cur))); hrG == 0 && !cur.isZero() {
+				return cur.String()
+			}
+			return ""
 		}
 	}
 
-	// Attempt direct IVirtualDesktopManager::MoveWindowToDesktop
-	if hasTargetDesktop {
-		hrMove, _, _ := syscall.SyscallN(vtbl[5], vdm, targetHwnd, uintptr(unsafe.Pointer(&targetDesktop)))
-		if hrMove == 0 {
-			return
-		}
-	}
-
-	// Fallback for WS_EX_TOOLWINDOW or windows not yet moved by MoveWindowToDesktop:
-	// Hide -> temporarily drop WS_EX_TOOLWINDOW -> move/re-show on active desktop -> restore WS_EX_TOOLWINDOW.
-	origEx := getWindowExStyle(targetHwnd)
-	wasTool := (origEx & wsExToolWindow) != 0
+	// Fallback: hide & re-show on the active desktop so Explorer binds it to the active Virtual Desktop.
 	_, _, _ = procShowWindow.Call(targetHwnd, swHide)
-	if wasTool {
-		setWindowExStyle(targetHwnd, origEx&^uintptr(wsExToolWindow))
-	}
 	_, _, _ = procShowWindow.Call(targetHwnd, swShowNoActivate)
 	if hasTargetDesktop {
 		_, _, _ = syscall.SyscallN(vtbl[5], vdm, targetHwnd, uintptr(unsafe.Pointer(&targetDesktop)))
+		return targetDesktop.String()
 	}
-	if wasTool {
-		_, _, _ = procShowWindow.Call(targetHwnd, swHide)
-		setWindowExStyle(targetHwnd, origEx)
-		_, _, _ = procShowWindow.Call(targetHwnd, swShowNoActivate)
+	var cur comGUID
+	if hrG, _, _ := syscall.SyscallN(vtbl[4], vdm, targetHwnd, uintptr(unsafe.Pointer(&cur))); hrG == 0 && !cur.isZero() {
+		return cur.String()
 	}
+	return ""
 }

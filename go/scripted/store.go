@@ -286,6 +286,25 @@ func (s *Store) UpdateWidgetGeometry(id string, x, y, width, height int) (Widget
 	return WidgetConfig{}, fmt.Errorf("widget %q not found", id)
 }
 
+// UpdateWidgetDesktopID persists the Windows Virtual Desktop GUID assigned to a widget.
+func (s *Store) UpdateWidgetDesktopID(id, desktopID string) error {
+	if desktopID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.widgets {
+		if s.widgets[i].ID == id {
+			if s.widgets[i].DesktopID == desktopID {
+				return nil
+			}
+			s.widgets[i].DesktopID = desktopID
+			return writeJSONAtomic(s.widgetsPath(), s.widgets)
+		}
+	}
+	return nil
+}
+
 // DeleteWidget removes a widget by ID.
 func (s *Store) DeleteWidget(id string) error {
 	s.mu.Lock()

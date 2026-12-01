@@ -67,6 +67,8 @@ type WidgetConfig struct {
 	Locked          bool        `json:"locked"`
 	Visible         bool        `json:"visible"`
 	ZOrder          string      `json:"zOrder"`      // "desktop" | "normal" | "topmost"
+	DesktopID       string      `json:"desktopId"`   // Windows Virtual Desktop GUID (empty = active)
+	AllDesktops     bool        `json:"allDesktops"` // pin widget across all Virtual Desktops (default false)
 	Opacity         float64     `json:"opacity"`     // 0.30..1.00
 	CornerStyle     string      `json:"cornerStyle"` // "auto" | "compact" | "square"
 	Created         time.Time   `json:"created"`
