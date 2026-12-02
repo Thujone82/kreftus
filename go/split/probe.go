@@ -78,8 +78,11 @@ func FindMediaTools(customFFmpeg, customFFprobe string) ToolStatus {
 			missing = append(missing, "ffprobe")
 		}
 		hint := "install via your package manager, e.g.: sudo apt install ffmpeg"
-		if runtime.GOOS == "windows" {
+		switch runtime.GOOS {
+		case "windows":
 			hint = "install on Windows via: winget install Gyan.FFmpeg"
+		case "darwin":
+			hint = "install on macOS via: brew install ffmpeg"
 		}
 		status.Error = fmt.Sprintf("missing %s on PATH (%s)", strings.Join(missing, " and "), hint)
 	}
@@ -138,6 +141,20 @@ func resolveToolBinary(customPath, name string) string {
 						return m
 					}
 				}
+			}
+		}
+	case "darwin":
+		candidates := []string{
+			filepath.Join("/opt/homebrew/bin", exeName),
+			filepath.Join("/usr/local/bin", exeName),
+			filepath.Join("/opt/local/bin", exeName),
+		}
+		if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+			candidates = append(candidates, filepath.Join(homeDir, "bin", exeName))
+		}
+		for _, c := range candidates {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				return c
 			}
 		}
 	case "linux":

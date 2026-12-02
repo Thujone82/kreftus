@@ -1,4 +1,4 @@
-//go:build windows || linux
+//go:build windows || darwin || linux
 
 package main
 
@@ -689,13 +689,20 @@ func (a *splitApp) startKeyframesRefresh(ctx context.Context, seq, runID int64, 
 // --- RPC Bridge ---
 
 func defaultToolBrowseDir() string {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		return `C:\`
-	}
-	if st, err := os.Stat("/usr/local/bin"); err == nil && st.IsDir() {
+	case "darwin":
+		if st, err := os.Stat("/opt/homebrew/bin"); err == nil && st.IsDir() {
+			return "/opt/homebrew/bin"
+		}
 		return "/usr/local/bin"
+	default:
+		if st, err := os.Stat("/usr/local/bin"); err == nil && st.IsDir() {
+			return "/usr/local/bin"
+		}
+		return "/usr/bin"
 	}
-	return "/usr/bin"
 }
 
 func (a *splitApp) registerBindings() {

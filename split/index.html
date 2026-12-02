@@ -26,18 +26,21 @@
         .project-text-cell a { color:#007bff; text-decoration:none; }
         .project-text-cell a:hover { text-decoration:underline; }
         .readme-link { padding-left:1em; margin-top:-0.5em; font-size:0.9em; margin-bottom:1rem; }
+        .platform-note { background:#f8f9fa; border:1px solid #e1e4e8; border-left:4px solid #333; border-radius:6px; padding:0.75rem 1rem; margin:0.75rem 0 1rem; font-size:0.92rem; }
+        .platform-note p { margin:0.4rem 0; }
+        .platform-note pre { background:#2b2b2b; color:#f4f4f4; padding:0.55rem 0.75rem; border-radius:4px; overflow-x:auto; margin:0.5rem 0; font-size:0.86rem; }
         @media (max-width:900px){ .project-image-cell, .project-text-cell{ display:block; width:100%; box-sizing:border-box; } .project-image-cell{ max-width:none; padding-right:0; padding-bottom:1rem; } .project-image-cell img{ width:auto; max-width:100%; margin:0; } }
     </style>
-    <meta name="description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows and Linux written in Go with per-OS native GUI (WebView2, WebKit2GTK), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
+    <meta name="description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS written in Go with per-OS native GUI (WebView2, WebKit2GTK, WKWebView), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
     <link rel="canonical" href="https://kreft.us/split/">
     <meta property="og:title" content="Split - Lossless Keyframe Video Splitter">
-    <meta property="og:description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows and Linux written in Go with per-OS native GUI (WebView2, WebKit2GTK), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
+    <meta property="og:description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS written in Go with per-OS native GUI (WebView2, WebKit2GTK, WKWebView), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://kreft.us/split/">
     <meta property="og:image" content="https://kreft.us/images/split.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="Split - Lossless Keyframe Video Splitter">
-    <meta name="twitter:description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows and Linux written in Go with per-OS native GUI (WebView2, WebKit2GTK), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
+    <meta name="twitter:description" content="Split is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS written in Go with per-OS native GUI (WebView2, WebKit2GTK, WKWebView), Audio Voice/Noise and Visual Delta histograms, and full CLI parity.">
     <meta name="twitter:image" content="https://kreft.us/images/split.png">
 </head>
 <body>
@@ -63,21 +66,27 @@
                         <div>
                             <h2>Split v1.0</h2>
                             <p>
-                                <b>Split</b> is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows and Linux written in pure Go (zero CGo). Cut points snap automatically to the nearest video keyframe for instant, zero-reencode stream copy export via FFmpeg, paired with multithreaded Audio Voice/Noise and Visual Δ scene-cut histograms and full CLI parity.
+                                <b>Split</b> is a fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS written in pure Go (zero CGo). Cut points snap automatically to the nearest video keyframe for instant, zero-reencode stream copy export via FFmpeg, paired with multithreaded Audio Voice/Noise and Visual Δ scene-cut histograms and full CLI parity.
                             </p>
                             <h3>Controls &amp; Usage</h3>
-                            <p>Drag and drop any video file onto the window (or use <b>Open Video</b> / <code>Ctrl+O</code>, or pass a path on launch). Drag the ruler or histogram lanes to scrub with live keyframe preview, press <code>C</code> / <code>M</code> or <code>Shift+Click</code> to place keyframe-snapped cut markers, and drag markers along keyframes or click any segment or bottom pill to toggle <b>Keep</b> / <b>Drop</b>. Scroll the mouse wheel over the timeline to zoom (with the overview minimap below for panning) and scroll the wheel over the speed control to step playback speed from <code>0.1×</code> to <code>10×</code>. Right-click timeline lanes, overview, or file badge to refresh Keyframes, Audio, or Visual Δ independently, pick <b>Join</b> (<code>_edit</code>) or <b>Split</b> (<code>_01</code>, <code>_02</code>, …), and export (<code>Ctrl+E</code>). Requires <code>ffmpeg</code> &amp; <code>ffprobe</code> on <code>PATH</code> (or located in-app). Also supports full CLI automation (<code>-2..-10</code>, <code>-half</code>, <code>-quarters</code>, <code>-trim</code>, <code>-crop</code>, <code>-keep</code>, <code>-cuts</code>, <code>-info</code>).</p>
+                            <p>Drag and drop any video file onto the window (or use <b>Open Video</b> / <code>Ctrl+O</code> / <code>Cmd+O</code>, or pass a path on launch). Drag the ruler or histogram lanes to scrub with live keyframe preview, press <code>C</code> / <code>M</code> or <code>Shift+Click</code> to place keyframe-snapped cut markers, and drag markers along keyframes or click any segment or bottom pill to toggle <b>Keep</b> / <b>Drop</b>. Scroll the mouse wheel over the timeline to zoom (with the overview minimap below for panning) and scroll the wheel over the speed control to step playback speed from <code>0.1×</code> to <code>10×</code>. Right-click timeline lanes, overview, or file badge to refresh Keyframes, Audio, or Visual Δ independently, pick <b>Join</b> (<code>_edit</code>) or <b>Split</b> (<code>_01</code>, <code>_02</code>, …), and export (<code>Ctrl+E</code> / <code>Cmd+E</code>). Requires <code>ffmpeg</code> &amp; <code>ffprobe</code> on <code>PATH</code> (or located in-app). Also supports full CLI automation (<code>-2..-10</code>, <code>-half</code>, <code>-quarters</code>, <code>-trim</code>, <code>-crop</code>, <code>-keep</code>, <code>-cuts</code>, <code>-info</code>).</p>
                             <h3>Updates</h3>
                             <div id="updates-container">
                                 <p>Loading updates...</p>
                             </div>
 
                             <h3>Downloads</h3>
-                            <p><b>Go Build:</b> PC [ <a href="../go/split/bin/win/x86/split.exe">x86</a> / <a href="../go/split/bin/win/x64/split.exe">x64</a> ] Linux [ <a href="../go/split/bin/linux/x64/split">x64</a> / <a href="../go/split/bin/linux/arm64/split">arm64</a> ]</p>
+                            <p><b>Go Build:</b> PC [ <a href="../go/split/bin/win/x86/split.exe">x86</a> / <a href="../go/split/bin/win/x64/split.exe">x64</a> ] Linux [ <a href="../go/split/bin/linux/x64/split">x64</a> / <a href="../go/split/bin/linux/arm64/split">arm64</a> ] macOS (.app.zip) [ <a href="../go/split/bin/mac/arm64/Split-mac-arm64.zip">arm64</a> / <a href="../go/split/bin/mac/x64/Split-mac-x64.zip">x64</a> ]</p>
                             <p class="readme-link">↳ <a href="../go/split/README.html">README</a></p>
+                            <div class="platform-note">
+                                <p><b>macOS Setup (Split.app):</b></p>
+                                <p>Unzip the download to extract <b>Split.app</b> (icon and executable permissions are already built in), drag <b>Split.app</b> into <b>Applications</b>, and double-click to launch. Because the app is not notarized with an Apple Developer ID, if macOS shows <i>"Split" Not Opened</i>: click <b>Done</b>, open <b>System Settings → Privacy &amp; Security</b>, and click <b>Open Anyway</b> &mdash; or clear quarantine in Terminal:</p>
+                                <pre><code>xattr -cr /Applications/Split.app</code></pre>
+                                <p>Install FFmpeg if needed via <code>brew install ffmpeg</code>.</p>
+                            </div>
                             <h3>Features</h3>
                             <ul>
-                                <li>Per-OS native desktop GUI &amp; CLI with zero cross-platform bloat via Go build tags: Edge WebView2 on Windows (<code>-H=windowsgui</code> + parent console attach) and GTK3 + WebKit2GTK on Linux via <code>purego</code></li>
+                                <li>Per-OS native desktop GUI &amp; CLI with zero cross-platform bloat via Go build tags: Edge WebView2 on Windows (<code>-H=windowsgui</code> + parent console attach), GTK3 + WebKit2GTK on Linux via <code>purego</code>, and Cocoa + <code>WKWebView</code> on macOS via <code>purego</code></li>
                                 <li>Lossless keyframe-snapped cutting and joining (<code>ffmpeg -c copy</code>) with live output percentage &amp; duration preview and non-destructive markers</li>
                                 <li>Multithreaded Audio Sound-Level &amp; Talking/Noise histogram alongside downscaled Visual Δ motion &amp; scene-cut detection, individually toggleable and independently refreshable via right-click context menu</li>
                                 <li>Live keyframe frame preview during ruler scrubbing and marker drags (no black screen flashes), plus periodic blurred keyframe backdrops during initial indexing (<code>Esc</code> to cancel)</li>

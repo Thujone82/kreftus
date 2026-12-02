@@ -725,11 +725,13 @@
 
     // Platform-tailored UI strings
     const plat = state.platform || "windows";
-    const installCmd = plat === "linux" ? "sudo apt install ffmpeg" : "winget install Gyan.FFmpeg";
+    const installCmd = plat === "darwin"
+      ? "brew install ffmpeg"
+      : (plat === "linux" ? "sudo apt install ffmpeg" : "winget install Gyan.FFmpeg");
     if (el.prereqCmdText) el.prereqCmdText.textContent = installCmd;
     if (el.btnLocateFFmpeg) el.btnLocateFFmpeg.textContent = plat === "windows" ? "Locate ffmpeg.exe…" : "Locate ffmpeg…";
     if (el.btnRevealFolder) {
-      el.btnRevealFolder.textContent = plat === "linux" ? "Show in Files" : "Show in Explorer";
+      el.btnRevealFolder.textContent = plat === "darwin" ? "Reveal in Finder" : (plat === "linux" ? "Show in Files" : "Show in Explorer");
     }
 
     // FFmpeg / FFprobe prerequisite status

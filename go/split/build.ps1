@@ -1,11 +1,13 @@
 <#
 .SYNOPSIS
-    Builds the 'Split' video splitter/joiner binaries for Windows and Linux.
+    Builds the 'Split' video splitter/joiner packages for Windows, Linux, and macOS.
 
 .DESCRIPTION
     Cross-compiles CGo-free GUI + CLI binaries directly from Windows into ./bin:
       - Windows: ./bin/win/x86/split.exe, ./bin/win/x64/split.exe (with icon + -H=windowsgui)
       - Linux:   ./bin/linux/x64/split,   ./bin/linux/arm64/split (purego GTK3 + WebKit2GTK)
+      - macOS:   ./bin/mac/arm64/Split-mac-arm64.zip, ./bin/mac/x64/Split-mac-x64.zip
+                 (Split.app bundle with split.icns + Info.plist + 0755 executable permissions)
     Pass -upx to compress Windows and Linux binaries with UPX.
 #>
 
@@ -33,7 +35,9 @@ $targets = @(
     "./bin/win/x86",
     "./bin/win/x64",
     "./bin/linux/x64",
-    "./bin/linux/arm64"
+    "./bin/linux/arm64",
+    "./bin/mac/arm64",
+    "./bin/mac/x64"
 )
 Write-Host "Preparing output directories..." -ForegroundColor Cyan
 foreach ($dir in $targets) {
@@ -92,6 +96,18 @@ try {
     $env:GOARCH = "arm64"
     go build -ldflags "$unixLdflags" -o "./bin/linux/arm64/split" .
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    # 3. macOS builds (arm64 & x64) -> packaged as Split.app inside .zip (0755 + split.icns)
+    $env:GOOS = "darwin"
+    Write-Host "Building for macOS (arm64 / Apple Silicon)..." -ForegroundColor Cyan
+    $env:GOARCH = "arm64"
+    go build -ldflags "$unixLdflags" -o "./bin/mac/arm64/split" .
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Write-Host "Building for macOS (x64 / Intel)..." -ForegroundColor Cyan
+    $env:GOARCH = "amd64"
+    go build -ldflags "$unixLdflags" -o "./bin/mac/x64/split" .
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 finally {
     if (Test-Path $sysoFile) { Remove-Item $sysoFile -Force }
@@ -100,6 +116,16 @@ finally {
     Remove-Item Env:\GOARCH -ErrorAction SilentlyContinue
     Remove-Item Env:\CGO_ENABLED -ErrorAction SilentlyContinue
 }
+
+# Package macOS binaries into Split.app .zip archives on host OS
+Write-Host "Packaging macOS Split.app .zip bundles..." -ForegroundColor Cyan
+go run ./mkappbundle.go -bin "./bin/mac/arm64/split" -png "./split.png" -out "./bin/mac/arm64/Split-mac-arm64.zip"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Remove-Item "./bin/mac/arm64/split" -Force
+
+go run ./mkappbundle.go -bin "./bin/mac/x64/split" -png "./split.png" -out "./bin/mac/x64/Split-mac-x64.zip"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+Remove-Item "./bin/mac/x64/split" -Force
 
 if ($upx.IsPresent) {
     $upxCmd = Get-Command upx -ErrorAction SilentlyContinue
