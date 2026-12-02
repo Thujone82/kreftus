@@ -1,12 +1,11 @@
 <#
 .SYNOPSIS
-    Builds the 'Split' video splitter/joiner binaries for Windows, Linux, and macOS.
+    Builds the 'Split' video splitter/joiner binaries for Windows and Linux.
 
 .DESCRIPTION
     Cross-compiles CGo-free GUI + CLI binaries directly from Windows into ./bin:
       - Windows: ./bin/win/x86/split.exe, ./bin/win/x64/split.exe (with icon + -H=windowsgui)
       - Linux:   ./bin/linux/x64/split,   ./bin/linux/arm64/split (purego GTK3 + WebKit2GTK)
-      - macOS:   ./bin/mac/arm64/split,   ./bin/mac/x64/split     (purego Cocoa + WKWebView)
     Pass -upx to compress Windows and Linux binaries with UPX.
 #>
 
@@ -34,9 +33,7 @@ $targets = @(
     "./bin/win/x86",
     "./bin/win/x64",
     "./bin/linux/x64",
-    "./bin/linux/arm64",
-    "./bin/mac/arm64",
-    "./bin/mac/x64"
+    "./bin/linux/arm64"
 )
 Write-Host "Preparing output directories..." -ForegroundColor Cyan
 foreach ($dir in $targets) {
@@ -94,18 +91,6 @@ try {
     Write-Host "Building for Linux (arm64)..." -ForegroundColor Cyan
     $env:GOARCH = "arm64"
     go build -ldflags "$unixLdflags" -o "./bin/linux/arm64/split" .
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    # 3. macOS builds (arm64 & x64)
-    $env:GOOS = "darwin"
-    Write-Host "Building for macOS (arm64 / Apple Silicon)..." -ForegroundColor Cyan
-    $env:GOARCH = "arm64"
-    go build -ldflags "$unixLdflags" -o "./bin/mac/arm64/split" .
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    Write-Host "Building for macOS (x64 / Intel)..." -ForegroundColor Cyan
-    $env:GOARCH = "amd64"
-    go build -ldflags "$unixLdflags" -o "./bin/mac/x64/split" .
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 finally {
