@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="PE Fluoro" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#070b0d" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <title>PE Thrombectomy: Fluoroscopy Run</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="mode-mono">
+  <div id="app">
+    <!-- TOP IR MONITOR HUD -->
+    <header id="hud-top" class="hud-panel">
+      <div class="hud-row hud-row-primary">
+        <div class="stage-pill" id="stage-pill">
+          <span class="stage-dot"></span>
+          <span id="stage-label">STAGE 1 · VENOUS ASCENT</span>
+        </div>
+        <div class="hud-actions">
+          <button id="btn-phosphor" class="mini-btn" type="button" title="Toggle Phosphor / Monochrome (G)">P20</button>
+          <button id="btn-calibrate" class="mini-btn" type="button" title="Zero Gyroscope">ZERO</button>
+          <button id="btn-audio" class="mini-btn active" type="button" title="Toggle Cath-Lab Audio">SFX</button>
+          <button id="btn-help" class="mini-btn" type="button" title="Controls & Clinical Briefing">?</button>
+        </div>
+      </div>
+
+      <div class="hud-row hud-metrics">
+        <!-- Live ECG Monitor Strip -->
+        <div class="ecg-box" id="ecg-box">
+          <div class="ecg-header">
+            <span class="ecg-lead">II</span>
+            <span class="ecg-hr"><strong id="hud-hr">88</strong> <small>BPM</small></span>
+            <span class="ecg-spo2">SpO₂ <strong id="hud-spo2">89</strong>%</span>
+          </div>
+          <canvas id="ecg-canvas" width="220" height="44"></canvas>
+          <div class="pvc-badge" id="pvc-badge">PVC</div>
+        </div>
+
+        <!-- Telemetry Counters -->
+        <div class="telemetry-grid">
+          <div class="metric-cell">
+            <span class="metric-label">FLUORO</span>
+            <span class="metric-val"><span id="hud-fluoro-time">00:00</span></span>
+            <span class="metric-sub"><span id="hud-dose">0</span> mGy</span>
+          </div>
+          <div class="metric-cell">
+            <span class="metric-label">CONTRAST</span>
+            <span class="metric-val"><span id="hud-contrast">0</span> <small>mL</small></span>
+            <span class="metric-sub" id="hud-mpap">mPAP 42</span>
+          </div>
+          <div class="metric-cell stress-cell">
+            <span class="metric-label">WALL STRESS</span>
+            <div class="stress-bar-track">
+              <div class="stress-bar-fill" id="hud-stress-bar"></div>
+            </div>
+            <span class="metric-sub" id="hud-stress-text">NOMINAL</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN C-ARM FLUOROSCOPY VIEWPORT -->
+    <main id="viewport-wrap">
+      <canvas id="fluoro-canvas"></canvas>
+
+      <!-- Live Clinical Banner / Alerts -->
+      <div id="alert-banner" class="alert-banner hidden"></div>
+
+      <!-- Take DSA Run (Power Injection) floating cath-lab trigger -->
+      <button id="btn-dsa-run" class="dsa-fab" type="button" title="Take DSA Run — High-Pressure Power Injection [F]">
+        <span class="dsa-fab-title">TAKE DSA RUN</span>
+        <span class="dsa-fab-sub">POWER INJ · 25 mL · [F]</span>
+      </button>
+
+      <!-- Subtle Tilt / Steering Indicator -->
+      <div id="steer-indicator" class="steer-indicator" aria-hidden="true">
+        <div class="steer-track">
+          <div class="steer-center-mark"></div>
+          <div class="steer-pip" id="steer-pip"></div>
+        </div>
+        <span class="steer-mode-label" id="steer-mode-label">GYRO / KEYS</span>
+      </div>
+
+      <!-- Aspiration Progress Overlay (Stage 4) -->
+      <div id="aspiration-hud" class="aspiration-hud hidden">
+        <div class="asp-title">THROMBUS ENGAGED — HOLD ASPIRATE</div>
+        <div class="asp-bar-track">
+          <div class="asp-bar-fill" id="asp-bar-fill"></div>
+        </div>
+        <div class="asp-meta">
+          <span id="asp-pct">0% EXTRACTED</span>
+          <span id="asp-align">ALIGN: OPTIMAL</span>
+        </div>
+      </div>
+
+      <!-- Stage Progress Rail -->
+      <div id="stage-rail" class="stage-rail" aria-label="Procedure Progress">
+        <div class="rail-step active" data-stage="1"><span>1</span><small>IVC</small></div>
+        <div class="rail-step" data-stage="2"><span>2</span><small>RV</small></div>
+        <div class="rail-step" data-stage="3"><span>3</span><small>PA</small></div>
+        <div class="rail-step" data-stage="4"><span>4</span><small>CLOT</small></div>
+      </div>
+    </main>
+
+    <!-- ERGONOMIC BOTTOM THUMB CONTROLS -->
+    <footer id="controls-bar">
+      <div class="thumb-cluster thumb-left">
+        <button id="btn-contrast" class="ctrl-btn ctrl-contrast" type="button">
+          <span class="ctrl-icon">💧</span>
+          <span class="ctrl-title">PUFF CONTRAST</span>
+          <span class="ctrl-sub">8 mL · [C]</span>
+        </button>
+        <button id="btn-retract" class="ctrl-btn ctrl-retract" type="button">
+          <span class="ctrl-icon">▼</span>
+          <span class="ctrl-title" id="retract-title">RET WIRE</span>
+          <span class="ctrl-sub" id="retract-sub">HOLD · [SHIFT]</span>
+        </button>
+      </div>
+
+      <div class="thumb-center-info">
+        <div class="device-toggle" id="device-toggle" role="group" aria-label="Active Device">
+          <button id="btn-mode-wire" class="dev-btn active" type="button">
+            <strong>WIRE</strong>
+            <span>FLEX · 1</span>
+          </button>
+          <button id="btn-mode-cath" class="dev-btn" type="button">
+            <strong>CATH</strong>
+            <span>RIGID · 2</span>
+          </button>
+        </div>
+        <div class="prolapse-pill" id="prolapse-pill">
+          <span class="prolapse-label" id="rail-label">RAIL +5 cm</span>
+          <span class="prolapse-state" id="prolapse-state">STRAIGHT</span>
+        </div>
+        <div class="wire-depth">
+          <span id="hud-vessel-name">COMMON FEMORAL V.</span>
+        </div>
+      </div>
+
+      <div class="thumb-cluster thumb-right">
+        <button id="btn-aspirate" class="ctrl-btn ctrl-aspirate disabled" type="button" disabled>
+          <span class="ctrl-icon">◎</span>
+          <span class="ctrl-title">ASPIRATE</span>
+          <span class="ctrl-sub">DOCK 24F · [E]</span>
+        </button>
+        <button id="btn-advance" class="ctrl-btn ctrl-advance" type="button">
+          <span class="ctrl-icon">▲</span>
+          <span class="ctrl-title" id="advance-title">ADV WIRE</span>
+          <span class="ctrl-sub" id="advance-sub">HOLD · [SPACE]</span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- CLINICAL SPLASH / PERMISSION GATE -->
+    <section id="splash-overlay" class="modal-overlay">
+      <div class="modal-card splash-card">
+        <div class="clinical-tag">INTERVENTIONAL RADIOLOGY · C-ARM SIMULATOR</div>
+        <h1 class="game-title">PE Thrombectomy<br /><span>Fluoroscopy Run</span></h1>
+        <p class="splash-desc">
+          Navigate a 0.035&quot; angled Glidewire &amp; 24F aspiration catheter from the common femoral vein through the beating right heart into the pulmonary arteries to extract an acute saddle/lobar pulmonary embolism.
+        </p>
+
+        <div class="case-selector">
+          <div class="case-label">SELECT CLINICAL CASE</div>
+          <div class="case-grid" id="case-grid">
+            <button class="case-btn selected" data-case="rpa_lobar" type="button">
+              <strong>Right Interlobar PE</strong>
+              <span>Standard · Acute Lobar Clot</span>
+            </button>
+            <button class="case-btn" data-case="lpa_lobar" type="button">
+              <strong>Left Lower Lobar PE</strong>
+              <span>Challenging · Sharp LPA Turn</span>
+            </button>
+            <button class="case-btn" data-case="saddle" type="button">
+              <strong>Saddle Bifurcation PE</strong>
+              <span>High Risk · Main PA Saddle</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="briefing-pills">
+          <div class="brief-item">
+            <strong>Take DSA Run [F]</strong>
+            <span>Power-inject contrast to discover vessels</span>
+          </div>
+          <div class="brief-item">
+            <strong>WIRE / CATH Toggle</strong>
+            <span>Advance flexible wire &amp; rigid 24F separately</span>
+          </div>
+          <div class="brief-item">
+            <strong>Tilt / ← → · Space</strong>
+            <span>Steer wire rail, track 24F with ↑↓</span>
+          </div>
+          <div class="brief-item">
+            <strong>Puff [C] · Aspirate [E]</strong>
+            <span>Local dye peek &amp; extract clot with 24F</span>
+          </div>
+        </div>
+
+        <button id="btn-scrub-in" class="primary-cta" type="button">
+          Tap to Enable Gyroscope &amp; Scrub In
+        </button>
+        <div class="splash-footnote" id="gyro-status-note">
+          Requests iPhone tilt sensor permission on iOS Safari · Keyboard &amp; touch drag ready on desktop
+        </div>
+      </div>
+    </section>
+
+    <!-- HELP / CONTROLS MODAL -->
+    <section id="help-overlay" class="modal-overlay hidden">
+      <div class="modal-card help-card">
+        <div class="clinical-tag">OPERATOR QUICK REFERENCE</div>
+        <h2>Fluoroscopy Controls &amp; Physics</h2>
+        <ul class="help-list">
+          <li><strong>Vessel Discovery &amp; Take DSA Run:</strong> Blood vessels start hidden on plain X-ray! Tap <code>TAKE DSA RUN</code> (<code>F</code>) for a 25 mL power injection that subtracts bone and maps whole vascular trees, or <code>PUFF CONTRAST</code> (<code>C</code>) for a quick 8 mL local peek. Every discovered vessel stays visible permanently!</li>
+          <li><strong>Independent Wire &amp; Rigid Catheter:</strong> Tap <code>WIRE</code> or <code>CATH</code> (or press <code>Tab</code> / <code>1</code> / <code>2</code>) to control the flexible 0.035&quot; Glidewire and rigid 24F Aspiration Catheter independently. Lead with the flexible wire to build a rail, then advance the rigid 24F catheter over it!</li>
+          <li><strong>Desktop Controls:</strong> <code>←/→</code> or <code>A/D</code> steer wire · <code>Space</code>/<code>Shift</code> advance/retract active device · <code>↑/↓</code> or <code>W/S</code> direct 24F catheter · <code>F</code> DSA Run · <code>C</code> contrast puff · <code>E</code> aspirate · <code>G</code> phosphor mode.</li>
+          <li><strong>Anatomical Landmarks:</strong> Exact T1–T12 thoracic + L1–L5 lumbar spine &amp; 12 pairs of ribs. Iliac confluence sits at L5, renal veins at L1–L2, right heart at T6–T9, and Main PA bifurcation at T5.</li>
+          <li><strong>Thrombectomy (Stage 4):</strong> Discover the PE with contrast/DSA, track the <strong>24F Aspiration Catheter</strong> up over the wire to the proximal clot face, then hold <strong>ASPIRATE</strong> until 100% cleared.</li>
+        </ul>
+        <button id="btn-close-help" class="primary-cta" type="button">Resume Procedure</button>
+      </div>
+    </section>
+
+    <!-- POST-PROCEDURE OUTCOME / DEBRIEF MODAL -->
+    <section id="result-overlay" class="modal-overlay hidden">
+      <div class="modal-card result-card">
+        <div class="clinical-tag" id="result-tag">PROCEDURE COMPLETE</div>
+        <h2 id="result-title">Distal Reperfusion Restored</h2>
+        <div class="grade-badge" id="result-grade">S</div>
+        <p class="result-summary" id="result-summary">
+          Complete thrombus extraction achieved with minimal radiation dose and clean right-heart traversal.
+        </p>
+
+        <div class="result-stats">
+          <div class="stat-box">
+            <span class="stat-label">FLUORO TIME</span>
+            <strong id="res-time">00:00</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RADIATION DOSE</span>
+            <strong id="res-dose">0 mGy</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">CONTRAST USED</span>
+            <strong id="res-contrast">0 mL</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RV PVCs</span>
+            <strong id="res-pvcs">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">PROLAPSE EVENTS</span>
+            <strong id="res-prolapse">0</strong>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">POST-mPAP / SpO₂</span>
+            <strong id="res-hemo">21 mmHg · 98%</strong>
+          </div>
+        </div>
+
+        <div class="result-actions">
+          <button id="btn-retry" class="primary-cta" type="button">Run Case Again</button>
+          <button id="btn-change-case" class="secondary-cta" type="button">Select Different Case</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
