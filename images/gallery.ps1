@@ -11,7 +11,7 @@
     Folder to scan. Defaults to the directory containing this script.
 
 .PARAMETER Format
-    Manifest format to generate: 'json', 'js', or 'both'. Defaults to 'json'.
+    Manifest format to generate: 'js', 'json', or 'both'. Defaults to 'js'.
 
 .PARAMETER Sort
     Sort order for entries: 'Name', 'Date', or 'Size'. Defaults to 'Name'.
@@ -36,7 +36,7 @@
 
 .EXAMPLE
     .\gallery.ps1
-    Generates images.json in the script's folder sorted by name.
+    Generates images.js in the script's folder sorted by name.
 
 .EXAMPLE
     .\gallery.ps1 -Format both -Sort Date -Descending -Open
@@ -51,7 +51,7 @@ param(
     [string]$Path = $PSScriptRoot,
 
     [ValidateSet('json', 'js', 'both')]
-    [string]$Format = 'json',
+    [string]$Format = 'js',
 
     [ValidateSet('Name', 'Date', 'Size')]
     [string]$Sort = 'Name',
@@ -82,13 +82,13 @@ if ($Interactive) {
     $inPath = Read-Host "Folder path [$Path]"
     if ($inPath.Trim()) { $Path = (Resolve-Path -LiteralPath $inPath.Trim()).Path }
 
-    $inFmt = Read-Host "Format: (1) images.json [HTTP], (2) images.js [unhosted file://], (3) both [1]"
-    $Format = switch ($inFmt.Trim()) {
-        '2' { 'js' }
-        'js' { 'js' }
+    $inFmt = Read-Host "Format: (1) images.js [local file://], (2) images.json [HTTP], (3) both [1]"
+    $Format = switch ($inFmt.Trim().ToLower()) {
+        '2' { 'json' }
+        'json' { 'json' }
         '3' { 'both' }
         'both' { 'both' }
-        default { 'json' }
+        default { 'js' }
     }
 
     $inSort = Read-Host "Sort by: (1) Name, (2) Date, (3) Size [1]"

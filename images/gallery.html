@@ -128,7 +128,7 @@ kbd{display:inline-block;min-width:22px;padding:1px 6px;border:1px solid var(--b
 .nav:hover{background:var(--lb-btn-h)}
 .nav svg{width:28px;height:28px}
 .nav.prev{left:14px}.nav.next{right:14px}
-.progress{position:absolute;left:0;top:0;height:3px;width:0;background:var(--accent);z-index:3}
+.progress{position:absolute;left:0;bottom:0;height:3px;width:0;background:var(--accent);z-index:6;pointer-events:none}
 .lb-info{position:absolute;top:12px;right:76px;width:290px;max-width:calc(100% - 24px);background:var(--surface);color:var(--text);border:1px solid var(--border);
   border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);z-index:4;cursor:auto;user-select:text;font-size:13px;transition:opacity .3s}
 .lb-info h3{margin:0 0 8px;font-size:14px}
@@ -142,7 +142,11 @@ kbd{display:inline-block;min-width:22px;padding:1px 6px;border:1px solid var(--b
 .strip img:hover{opacity:.85}
 .strip img.active{opacity:1;outline-color:var(--accent)}
 .lb.idle{cursor:none}
+.lb.idle .lb-top,.lb.idle .strip{position:absolute;left:0;right:0}
+.lb.idle .lb-top{top:0}
+.lb.idle .strip{bottom:0}
 .lb.idle .lb-top,.lb.idle .nav,.lb.idle .strip,.lb.idle .lb-info{opacity:0;pointer-events:none}
+.lb.idle #lbImg{max-width:100%;max-height:100%}
 
 /* ---------- help dialog ---------- */
 dialog{border:1px solid var(--border);border-radius:16px;background:var(--surface);color:var(--text);padding:22px 26px;box-shadow:var(--shadow);max-width:620px;width:calc(100% - 32px)}
@@ -230,7 +234,6 @@ dialog h2{margin:0 0 12px;font-size:18px}
     </div>
   </div>
   <div class="stage" id="stage">
-    <div class="progress" id="bar"></div>
     <img id="lbImg" alt="" draggable="false">
     <div class="spin"></div>
     <button class="nav prev" id="prevBtn" title="Previous ( ← )"><span data-icon="left"></span></button>
@@ -238,6 +241,7 @@ dialog h2{margin:0 0 12px;font-size:18px}
     <aside class="lb-info" id="info" hidden></aside>
   </div>
   <div class="strip" id="strip"></div>
+  <div class="progress" id="bar"></div>
 </div>
 
 <dialog id="help">
@@ -779,6 +783,11 @@ function markStrip() {
   const a = strip.children[state.cur];
   if (a) { a.classList.add('active'); a.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' }); }
 }
+strip.addEventListener('wheel', e => {
+  if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+  e.preventDefault();
+  strip.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 32 : 1);
+}, { passive: false });
 
 /* ---- info panel ---- */
 async function updateInfo() {
