@@ -6,7 +6,7 @@
   <title>Ledger Analysis — vBTC</title>
   <meta name="description" content="Self-contained deep analysis dashboard for vBTC transaction ledgers: FIFO P/L, win rate, drawdown, activity patterns, continuity checks and exports.">
   <meta name="theme-color" content="#08090c">
-  <meta name="vbtc-ledger-build" content="112026@1748">
+  <meta name="vbtc-ledger-build" content="120326@1737">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -3153,8 +3153,29 @@
     toUse.sort((a, b) => a.name.localeCompare(b.name));
     return toUse;
   }
-  function defaultSelection(files) {
-    return files.map(f => Object.assign({}, f, { selected: true }));
+  function defaultSelection(files, preserveSelected) {
+    return files.map(f => Object.assign({}, f, { selected: preserveSelected ? f.selected !== false : true }));
+  }
+  async function saveLastFiles() {
+    if (!window.indexedDB) return;
+    const payload = (state.files || []).map(f => ({
+      name: f.name,
+      text: f.text,
+      size: f.size,
+      lastModified: f.lastModified,
+      selected: f.selected !== false,
+      handle: f.handle || null,
+    }));
+    const label = state.sourceLabel || '';
+    try {
+      await idbSet('lastFiles', payload);
+      await idbSet('lastSourceLabel', label);
+    } catch (_) {
+      try {
+        await idbSet('lastFiles', payload.map(f => ({ name: f.name, text: f.text, size: f.size, lastModified: f.lastModified, selected: f.selected })));
+        await idbSet('lastSourceLabel', label);
+      } catch (__) {}
+    }
   }
   async function ingestFileList(list) {
     const arr = Array.from(list || []);
@@ -3190,9 +3211,10 @@
   }
   async function setFiles(files, label, opts) {
     opts = opts || {};
-    state.files = opts.keepSelection ? mergeSelection(files) : defaultSelection(files);
+    state.files = opts.keepSelection ? mergeSelection(files) : defaultSelection(files, !!opts.preserveSelected);
     state.sourceLabel = label;
     updateRescanState();
+    if (!opts.skipPersist) saveLastFiles();
     if (!state.files.length) {
       showApp(false);
       setStatus('No ledger CSVs found', 'warn');
@@ -3246,6 +3268,7 @@
       state.sourceLabel = label;
     }
     updateRescanState();
+    saveLastFiles();
     showApp(true);
     await runAnalysis();
     const msg = added && updated
@@ -3309,6 +3332,7 @@
         }));
         files.sort((a, b) => a.name.localeCompare(b.name));
         state.dirHandle = null;
+        try { idbSet('dir', null); } catch (_) {}
         if (filePickMode === 'add') {
           await addFiles(files, 'Files');
         } else {
@@ -3368,6 +3392,7 @@
       }
 
       if (refreshed > 0) {
+        saveLastFiles();
         await runAnalysis(true);
         updateRescanState();
         if (missing.length > 0) {
@@ -3385,20 +3410,56 @@
     }
   }
   async function tryRestoreFolder() {
-    if (!window.showDirectoryPicker || !window.indexedDB) return false;
+    if (!window.indexedDB) return false;
+    let pendingDir = null;
+    if (window.showDirectoryPicker) {
+      try {
+        const h = await idbGet('dir');
+        if (h) {
+          const perm = await h.queryPermission({ mode: 'read' });
+          if (perm === 'granted') {
+            state.dirHandle = h;
+            await setFiles(await scanDirectory(h), h.name || 'Folder');
+            return true;
+          }
+          pendingDir = h;
+        }
+      } catch (err) { console.warn('Could not restore folder handle', err); }
+    }
     try {
-      const h = await idbGet('dir');
-      if (!h) return false;
-      const perm = await h.queryPermission({ mode: 'read' });
-      if (perm === 'granted') {
-        state.dirHandle = h;
-        await setFiles(await scanDirectory(h), h.name || 'Folder');
-        return true;
+      const savedFiles = await idbGet('lastFiles');
+      if (Array.isArray(savedFiles) && savedFiles.length) {
+        const savedLabel = (await idbGet('lastSourceLabel')) || 'Restored';
+        const restored = [];
+        for (const f of savedFiles) {
+          if (!f || !f.name) continue;
+          let entry = { name: f.name, text: f.text || '', size: f.size || 0, lastModified: f.lastModified || 0, selected: f.selected !== false };
+          if (f.handle) {
+            entry.handle = f.handle;
+            try {
+              const perm = f.handle.queryPermission ? await f.handle.queryPermission({ mode: 'read' }) : 'granted';
+              if (perm === 'granted') {
+                const diskFile = await f.handle.getFile();
+                entry.text = await diskFile.text();
+                entry.size = diskFile.size;
+                entry.lastModified = diskFile.lastModified;
+              }
+            } catch (_) {}
+          }
+          if (entry.text) restored.push(entry);
+        }
+        if (restored.length) {
+          await setFiles(restored, savedLabel, { preserveSelected: true, skipPersist: true });
+          saveLastFiles();
+          return true;
+        }
       }
-      state.pendingHandle = h;
-      $('#btnReconnect').textContent = 'Reconnect “' + h.name + '”';
+    } catch (err) { console.warn('Could not restore last CSV files', err); }
+    if (pendingDir) {
+      state.pendingHandle = pendingDir;
+      $('#btnReconnect').textContent = 'Reconnect “' + pendingDir.name + '”';
       $('#reconnect').classList.remove('hidden');
-    } catch (err) { console.warn('Could not restore folder handle', err); }
+    }
     return false;
   }
   async function reconnect() {
@@ -3530,6 +3591,7 @@
           const prevRows = (state.base && state.base.rows) ? state.base.rows : [];
           const existingTimes = new Set(prevRows.map(r => r.Time));
           state.files = mergeSelection(scanned);
+          saveLastFiles();
           const sel = state.files.filter(f => f.selected);
           const parsed = parseFiles(sel);
           const newRows = parsed.rows.filter(r => !existingTimes.has(r.Time));
@@ -3577,6 +3639,7 @@
           const parsed = parseFiles(sel);
           const newRows = parsed.rows.filter(r => !existingTimes.has(r.Time));
 
+          saveLastFiles();
           state.base = enrich(parsed);
           applyRange(true);
           renderSources();
@@ -4870,6 +4933,7 @@
     const files = await ingestFileList(e.target.files);
     if (!files.length) { toast('No CSV files selected', 'warn'); return; }
     state.dirHandle = null;
+    try { idbSet('dir', null); } catch (_) {}
     if (filePickMode === 'add') {
       await addFiles(files, 'Files');
     } else {
@@ -4916,6 +4980,7 @@
 
     if (!files.length) { toast('No CSV files in drop', 'warn'); return; }
     state.dirHandle = null;
+    try { idbSet('dir', null); } catch (_) {}
     if (state.files && state.files.length) {
       await addFiles(files, 'Drop');
     } else {
@@ -5047,6 +5112,7 @@
     const cb = e.target.closest('input[type=checkbox]');
     if (!cb) return;
     state.files[+cb.dataset.k].selected = cb.checked;
+    saveLastFiles();
     scheduleAnalysis();
   });
   $('#srcTable tbody').addEventListener('click', async e => {
@@ -5063,17 +5129,20 @@
         state.sum = null;
         showApp(false);
         setStatus('No ledgers loaded', '');
+        try { idbSet('dir', null); } catch (_) {}
+        saveLastFiles();
         updateRescanState();
         renderSources();
         toast('Removed ' + (removed ? removed.name : 'file'), 'info');
       } else {
+        saveLastFiles();
         await runAnalysis();
         updateRescanState();
         toast('Removed ' + (removed ? removed.name : 'file'), 'info');
       }
     }
   });
-  const bulkSel = fn => { state.files.forEach(f => { f.selected = fn(f); }); renderSources(); scheduleAnalysis(); };
+  const bulkSel = fn => { state.files.forEach(f => { f.selected = fn(f); }); saveLastFiles(); renderSources(); scheduleAnalysis(); };
   $('#btnSelAll').addEventListener('click', () => bulkSel(() => true));
   $('#btnSelNone').addEventListener('click', () => bulkSel(() => false));
   $('#btnSelMerged').addEventListener('click', () => bulkSel(f => /ledger_merged/i.test(f.name)));
@@ -5087,6 +5156,8 @@
     state.sum = null;
     showApp(false);
     setStatus('No ledgers loaded', '');
+    try { idbSet('dir', null); } catch (_) {}
+    saveLastFiles();
     updateRescanState();
     renderSources();
     toast('All files cleared', 'info');
