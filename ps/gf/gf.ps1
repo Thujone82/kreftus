@@ -1041,6 +1041,376 @@ function Clear-LargeTransientMemory {
     }
 }
 
+$script:gfHttpClient = $null
+$script:noaaStationsTask = $null
+$script:observationsPreloadTask = $null
+
+function Get-GfHttpClient {
+    if ($null -ne $script:gfHttpClient) {
+        return $script:gfHttpClient
+    }
+    try { Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue } catch {}
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        if ([System.Net.ServicePointManager]::DefaultConnectionLimit -lt 20) {
+            [System.Net.ServicePointManager]::DefaultConnectionLimit = 20
+        }
+    } catch {}
+
+    $handler = $null
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        try {
+            $sh = [System.Net.Http.SocketsHttpHandler]::new()
+            $sh.PooledConnectionLifetime = [TimeSpan]::FromMinutes(5)
+            $sh.PooledConnectionIdleTimeout = [TimeSpan]::FromMinutes(2)
+            $sh.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+            $handler = $sh
+        } catch {
+            $handler = $null
+        }
+    }
+    if ($null -eq $handler) {
+        $hh = New-Object System.Net.Http.HttpClientHandler
+        $hh.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+        $handler = $hh
+    }
+
+    $client = New-Object System.Net.Http.HttpClient($handler, $true)
+    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
+    $script:gfHttpClient = $client
+    return $script:gfHttpClient
+}
+
+function Dispose-GfHttpClient {
+    if ($null -ne $script:gfHttpClient) {
+        try { $script:gfHttpClient.Dispose() } catch {}
+        $script:gfHttpClient = $null
+    }
+}
+
+function Start-ApiTask {
+    param(
+        [string]$Url,
+        [hashtable]$Headers = $null,
+        [string]$JobName = "ApiTask",
+        [int]$TimeoutSec = 30
+    )
+
+    Write-Verbose "Starting API task: $JobName"
+    $client = Get-GfHttpClient
+    $req = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Get, $Url)
+    if ($Headers) {
+        foreach ($key in $Headers.Keys) {
+            $val = [string]$Headers[$key]
+            if (-not [string]::IsNullOrEmpty($key)) {
+                [void]$req.Headers.TryAddWithoutValidation([string]$key, $val)
+            }
+        }
+    }
+    $cts = New-Object System.Threading.CancellationTokenSource([TimeSpan]::FromSeconds($TimeoutSec))
+    $task = $client.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseContentRead, $cts.Token)
+
+    return [pscustomobject]@{
+        Kind          = 'ApiHttpTask'
+        JobName       = $JobName
+        Url           = $Url
+        TimeoutSec    = $TimeoutSec
+        Request       = $req
+        Cts           = $cts
+        Task          = $task
+        ResultFetched = $false
+        Succeeded     = $false
+        Body          = $null
+        ErrorMessage  = $null
+        ErrorInfo     = $null
+        ErrorJson     = $null
+    }
+}
+
+function Wait-ApiTasks {
+    param(
+        [object[]]$Tasks,
+        [int]$TimeoutSec = 35
+    )
+    if (-not $Tasks -or $Tasks.Count -eq 0) { return $true }
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
+    $allDone = $true
+    foreach ($h in $Tasks) {
+        if ($null -eq $h -or $null -eq $h.Task) { continue }
+        if ($h.Task.IsCompleted) { continue }
+        $remMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if ($remMs -le 0) {
+            $allDone = $false
+            continue
+        }
+        try {
+            if (-not $h.Task.Wait($remMs)) {
+                $allDone = $false
+            }
+        } catch {
+            # Task faulted or cancelled; Resolve-ApiTaskResult reads the Task state cleanly
+        }
+    }
+    return $allDone
+}
+
+function Resolve-ApiTaskResult {
+    param([object]$TaskHandle)
+    if ($null -eq $TaskHandle) { return $null }
+    if ($TaskHandle.ResultFetched) { return $TaskHandle }
+    $TaskHandle.ResultFetched = $true
+
+    $t = $TaskHandle.Task
+    if ($null -eq $t -or -not $t.IsCompleted) {
+        $msg = "Request timed out after $($TaskHandle.TimeoutSec)s"
+        $err = @{ Error = $true; Message = $msg; InnerException = $null; StatusCode = $null; StatusDescription = $null }
+        $TaskHandle.Succeeded = $false
+        $TaskHandle.ErrorMessage = $msg
+        $TaskHandle.ErrorInfo = $err
+        $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+        return $TaskHandle
+    }
+
+    if ($t.IsCanceled) {
+        $msg = "Request timed out or was cancelled after $($TaskHandle.TimeoutSec)s"
+        $err = @{ Error = $true; Message = $msg; InnerException = $null; StatusCode = $null; StatusDescription = $null }
+        $TaskHandle.Succeeded = $false
+        $TaskHandle.ErrorMessage = $msg
+        $TaskHandle.ErrorInfo = $err
+        $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+        return $TaskHandle
+    }
+
+    if ($t.IsFaulted) {
+        $ex = if ($t.Exception) { $t.Exception.GetBaseException() } else { $null }
+        $msg = if ($ex) { $ex.Message } else { "HTTP request failed" }
+        $innerMsg = if ($ex -and $ex.InnerException) { $ex.InnerException.Message } else { $null }
+        $err = @{ Error = $true; Message = $msg; InnerException = $innerMsg; StatusCode = $null; StatusDescription = $null }
+        $TaskHandle.Succeeded = $false
+        $TaskHandle.ErrorMessage = $msg
+        $TaskHandle.ErrorInfo = $err
+        $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+        return $TaskHandle
+    }
+
+    $resp = $null
+    try {
+        $resp = $t.Result
+        if ($null -eq $resp) {
+            $msg = "Empty HTTP response"
+            $err = @{ Error = $true; Message = $msg; InnerException = $null; StatusCode = $null; StatusDescription = $null }
+            $TaskHandle.Succeeded = $false
+            $TaskHandle.ErrorMessage = $msg
+            $TaskHandle.ErrorInfo = $err
+            $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+            return $TaskHandle
+        }
+        $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if ($resp.IsSuccessStatusCode) {
+            $TaskHandle.Succeeded = $true
+            $TaskHandle.Body = $body
+        } else {
+            $statusCode = [int]$resp.StatusCode
+            $statusDesc = [string]$resp.ReasonPhrase
+            $msg = "Response status code does not indicate success: $statusCode ($statusDesc)."
+            $err = @{
+                Error             = $true
+                Message           = $msg
+                InnerException    = $null
+                StatusCode        = $statusCode
+                StatusDescription = $statusDesc
+            }
+            $TaskHandle.Succeeded = $false
+            $TaskHandle.ErrorMessage = $msg
+            $TaskHandle.ErrorInfo = $err
+            $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+            $TaskHandle.Body = $body
+        }
+    } catch {
+        $msg = $_.Exception.Message
+        $innerMsg = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $null }
+        $err = @{ Error = $true; Message = $msg; InnerException = $innerMsg; StatusCode = $null; StatusDescription = $null }
+        $TaskHandle.Succeeded = $false
+        $TaskHandle.ErrorMessage = $msg
+        $TaskHandle.ErrorInfo = $err
+        $TaskHandle.ErrorJson = ($err | ConvertTo-Json -Compress)
+    } finally {
+        if ($null -ne $resp) {
+            try { $resp.Dispose() } catch {}
+        }
+    }
+    return $TaskHandle
+}
+
+function Close-ApiTasks {
+    param([object[]]$Tasks)
+    if (-not $Tasks) { return }
+    foreach ($h in $Tasks) {
+        if ($null -eq $h) { continue }
+        $taskSettled = $true
+        try {
+            if ($h.Task -and -not $h.Task.IsCompleted) {
+                if ($h.Cts) {
+                    try { $h.Cts.Cancel() } catch {}
+                }
+                try { $taskSettled = $h.Task.Wait(500) } catch { $taskSettled = $true }
+            }
+            if ($h.Task -and $h.Task.IsCompleted -and -not $h.Task.IsFaulted -and -not $h.Task.IsCanceled) {
+                try {
+                    $r = $h.Task.Result
+                    if ($null -ne $r) { $r.Dispose() }
+                } catch {}
+            }
+        } catch {}
+        if ($taskSettled) {
+            try { if ($h.Request) { $h.Request.Dispose() } } catch {}
+            try { if ($h.Cts) { $h.Cts.Dispose() } } catch {}
+        }
+        $h.Task = $null
+        $h.Request = $null
+        $h.Cts = $null
+    }
+}
+
+function Invoke-ApiHttpGet {
+    param(
+        [string]$Url,
+        [hashtable]$Headers = $null,
+        [string]$JobName = "ApiTask",
+        [int]$TimeoutSec = 30
+    )
+    $h = Start-ApiTask -Url $Url -Headers $Headers -JobName $JobName -TimeoutSec $TimeoutSec
+    try {
+        [void](Wait-ApiTasks -Tasks @($h) -TimeoutSec ($TimeoutSec + 5))
+        return (Resolve-ApiTaskResult -TaskHandle $h)
+    } finally {
+        Close-ApiTasks -Tasks @($h)
+    }
+}
+
+function Convert-NoaaStationsTaskToData {
+    param(
+        [object]$TaskHandle,
+        [double]$Lat,
+        [double]$Lon
+    )
+    if ($null -eq $TaskHandle) { return $null }
+    $res = Resolve-ApiTaskResult -TaskHandle $TaskHandle
+    if (-not $res -or -not $res.Succeeded -or [string]::IsNullOrWhiteSpace($res.Body)) {
+        $errMsg = if ($res -and $res.ErrorMessage) { $res.ErrorMessage } else { "Empty response" }
+        Write-Verbose "NOAA Tide Stations API call failed: $errMsg"
+        return @{
+            Success = $false
+            Error   = $errMsg
+            Lat     = $Lat
+            Lon     = $Lon
+        }
+    }
+    try {
+        $apiResponse = $res.Body | ConvertFrom-Json
+        $stationsCount = if ($apiResponse.stations) { $apiResponse.stations.Count } else { 0 }
+        Write-Verbose "NOAA Tide Stations API response received successfully: $stationsCount stations"
+        return @{
+            Success  = $true
+            Stations = $apiResponse.stations
+            Lat      = $Lat
+            Lon      = $Lon
+        }
+    } catch {
+        Write-Verbose "NOAA Tide Stations JSON parse failed: $($_.Exception.Message)"
+        return @{
+            Success = $false
+            Error   = $_.Exception.Message
+            Lat     = $Lat
+            Lon     = $Lon
+        }
+    }
+}
+
+function Close-ObservationsPreloadTask {
+    $taskObj = $script:observationsPreloadTask
+    $script:observationsPreloadTask = $null
+    if ($null -eq $taskObj) { return }
+    if ($taskObj.PowerShell) {
+        try { $taskObj.PowerShell.Stop() } catch {}
+        try { $taskObj.PowerShell.Dispose() } catch {}
+    }
+}
+
+function Complete-ObservationsPreloadTask {
+    $taskObj = $script:observationsPreloadTask
+    if ($null -eq $taskObj) { return }
+    $script:observationsPreloadTask = $null
+    $script:observationsDataLoading = $false
+    $preloadResult = $null
+    try {
+        if ($taskObj.PowerShell -and $taskObj.AsyncResult) {
+            $output = $taskObj.PowerShell.EndInvoke($taskObj.AsyncResult)
+            if ($output -and $output.Count -gt 0) {
+                $preloadResult = [string]($output[-1])
+            }
+        }
+    } catch {
+        Write-Verbose "Observations preload task failed: $($_.Exception.Message)"
+        $script:observationsData = @()
+        return
+    } finally {
+        if ($taskObj.PowerShell) {
+            try { $taskObj.PowerShell.Dispose() } catch {}
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($preloadResult)) {
+        Write-Verbose "Observations preload task returned null or empty result - will not retry"
+        $script:observationsData = @()
+        return
+    }
+
+    try {
+        $preloadJson = $preloadResult | ConvertFrom-Json
+        if ($preloadJson.Error) {
+            $errorInfo = $preloadJson.ErrorInfo
+            Write-Verbose "Observations preload failed at step: $($errorInfo.Step)"
+            Write-Verbose "Preload error: $($errorInfo.Error)"
+            if ($errorInfo.StatusCode) { Write-Verbose "Preload HTTP status: $($errorInfo.StatusCode)" }
+            if ($errorInfo.StationsUrl) { Write-Verbose "Preload stations URL: $($errorInfo.StationsUrl)" }
+            if ($errorInfo.ObservationsUrl) { Write-Verbose "Preload observations URL: $($errorInfo.ObservationsUrl)" }
+            if ($errorInfo.StationId) { Write-Verbose "Preload station ID: $($errorInfo.StationId)" }
+            if ($errorInfo.StationsCount) { Write-Verbose "Preload stations found: $($errorInfo.StationsCount)" }
+            if ($errorInfo.ExceptionType) { Write-Verbose "Preload exception type: $($errorInfo.ExceptionType)" }
+            $script:observationsData = @()
+            return
+        }
+
+        if ($preloadJson.Data) {
+            $errInfo = $preloadJson.ErrorInfo
+            $observationsData = $preloadJson.Data | ConvertFrom-Json
+            $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $script:timeZoneForObservations
+            $observationsData = $null
+            $preloadJson = $null
+            $preloadResult = $null
+            Clear-LargeTransientMemory -ForceCollect
+            if ($null -ne $script:observationsData) {
+                $script:observationsLastFetchTime = Get-Date
+                Write-Verbose "Observations data preloaded and processed successfully: $($script:observationsData.Count) days"
+                if ($errInfo) {
+                    Write-Verbose "Preload used station: $($errInfo.StationId)"
+                    Write-Verbose "Preload observations count: $($errInfo.ObservationsCount)"
+                }
+            } else {
+                Write-Verbose "Observations preload data processing returned null"
+            }
+        } else {
+            Write-Verbose "Observations preload returned success but no data field"
+            $script:observationsData = @()
+        }
+    } catch {
+        Write-Verbose "Failed to parse preload result: $($_.Exception.Message)"
+        Write-Verbose "Preload result was: $($preloadResult.Substring(0, [Math]::Min(200, $preloadResult.Length)))"
+        $script:observationsData = @()
+    }
+}
+
 # Keep only the hourly fields/periods the UI uses (rain/wind need up to 96 hours).
 function Optimize-NwsHourlyData {
     param([object]$HourlyData)
@@ -1153,17 +1523,12 @@ function Get-AllObservationsWithPagination {
             $pageCount++
             Write-Verbose "Fetching observations page ${pageCount}: $currentUrl"
             
-            $observationsJob = Start-ApiJob -Url $currentUrl -Headers $Headers -JobName "Observations"
-            Wait-Job -Job $observationsJob | Out-Null
-            
-            if ($observationsJob.State -ne 'Completed') {
-                Write-Verbose "Failed to fetch observations page ${pageCount}: $($observationsJob | Receive-Job)"
-                Remove-Job -Job $observationsJob -Force
+            $obsRes = Invoke-ApiHttpGet -Url $currentUrl -Headers $Headers -JobName "Observations" -TimeoutSec 30
+            if (-not $obsRes.Succeeded) {
+                Write-Verbose "Failed to fetch observations page ${pageCount}: $($obsRes.ErrorMessage)"
                 break
             }
-            
-            $observationsJson = $observationsJob | Receive-Job
-            Remove-Job -Job $observationsJob
+            $observationsJson = $obsRes.Body
             
             if ([string]::IsNullOrWhiteSpace($observationsJson)) {
                 Write-Verbose "Empty response from observations API page $pageCount"
@@ -4820,7 +5185,14 @@ function Switch-GfAdvancedFavoriteInProcess {
         $targetLocKey = Get-LocationKeyFromCityState -City $cityV -State $stateV -Lat $latV -Lon $lonV
         $script:locationKey = $targetLocKey
         $script:observationStationId = if ($targetLocKey) { Get-CachedStationId -LocationKey $targetLocKey } else { $null }
+        Close-ObservationsPreloadTask
+        if ($null -ne $script:noaaStationsTask) {
+            Close-ApiTasks -Tasks @($script:noaaStationsTask)
+            $script:noaaStationsTask = $null
+        }
         $script:observationsData = $null
+        $script:observationsDataLoading = $false
+        $script:observationsPreloadAttempted = $false
         $script:observationsLastFetchTime = $null
         $script:pointsDataForObservations = $null
         $script:timeZoneForObservations = $null
@@ -5297,14 +5669,9 @@ function Get-NWSLatestObservation {
     try {
         $url = "https://api.weather.gov/stations/$StationId/observations/latest"
         Write-Verbose "GET: $url"
-        $job = Start-ApiJob -Url $url -Headers $Headers -JobName "LatestObservation"
-        Wait-Job -Job $job | Out-Null
-        if ($job.State -ne 'Completed') {
-            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-            return $null
-        }
-        $json = $job | Receive-Job
-        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        $res = Invoke-ApiHttpGet -Url $url -Headers $Headers -JobName "LatestObservation" -TimeoutSec 30
+        if (-not $res.Succeeded) { return $null }
+        $json = $res.Body
         if ([string]::IsNullOrWhiteSpace($json)) { return $null }
         $data = $json | ConvertFrom-Json
         if ($data.type -eq 'Feature') { return $data }
@@ -5920,11 +6287,10 @@ function Resolve-StationIdForLocation {
     }
 
     if ($StationsJob) {
-        if ($StationsJob.State -eq 'Completed') {
-            $stationsJson = $StationsJob | Receive-Job
-            Remove-Job -Job $StationsJob -Force -ErrorAction SilentlyContinue
-            if (-not [string]::IsNullOrWhiteSpace($stationsJson)) {
-                $stationsData = $stationsJson | ConvertFrom-Json
+        try {
+            $res = Resolve-ApiTaskResult -TaskHandle $StationsJob
+            if ($res -and $res.Succeeded -and -not [string]::IsNullOrWhiteSpace($res.Body)) {
+                $stationsData = $res.Body | ConvertFrom-Json
                 if ($stationsData.features.Count -gt 0) {
                     $stationId = $stationsData.features[0].properties.stationIdentifier
                     $script:observationStationId = $stationId
@@ -5932,30 +6298,23 @@ function Resolve-StationIdForLocation {
                     return $stationId
                 }
             }
-        } else {
-            Remove-Job -Job $StationsJob -Force -ErrorAction SilentlyContinue
+        } finally {
+            Close-ApiTasks -Tasks @($StationsJob)
         }
         return $null
     }
 
     if ($PointsData -and $PointsData.properties.observationStations) {
         $url = $PointsData.properties.observationStations
-        $job = Start-ApiJob -Url $url -Headers $Headers -JobName "ObservationStationsResolve"
-        Wait-Job -Job $job | Out-Null
-        if ($job.State -eq 'Completed') {
-            $stationsJson = $job | Receive-Job
-            Remove-Job -Job $job -Force
-            if (-not [string]::IsNullOrWhiteSpace($stationsJson)) {
-                $stationsData = $stationsJson | ConvertFrom-Json
-                if ($stationsData.features.Count -gt 0) {
-                    $stationId = $stationsData.features[0].properties.stationIdentifier
-                    $script:observationStationId = $stationId
-                    if ($LocationKey) { Set-CachedStationId -LocationKey $LocationKey -StationId $stationId }
-                    return $stationId
-                }
+        $res = Invoke-ApiHttpGet -Url $url -Headers $Headers -JobName "ObservationStationsResolve" -TimeoutSec 30
+        if ($res.Succeeded -and -not [string]::IsNullOrWhiteSpace($res.Body)) {
+            $stationsData = $res.Body | ConvertFrom-Json
+            if ($stationsData.features.Count -gt 0) {
+                $stationId = $stationsData.features[0].properties.stationIdentifier
+                $script:observationStationId = $stationId
+                if ($LocationKey) { Set-CachedStationId -LocationKey $LocationKey -StationId $stationId }
+                return $stationId
             }
-        } else {
-            Remove-Job -Job $job -Force
         }
     }
     return $null
@@ -5975,14 +6334,11 @@ function Update-CurrentObservationOnly {
         $stationId = Get-CachedStationId -LocationKey $LocationKey
         if (-not $stationId) {
             $pointsUrl = "https://api.weather.gov/points/$Lat,$Lon"
-            $pointsJob = Start-ApiJob -Url $pointsUrl -Headers $Headers -JobName "PointsForObsOnly"
-            Wait-Job -Job $pointsJob | Out-Null
-            if ($pointsJob.State -ne 'Completed') {
-                Remove-Job -Job $pointsJob -Force
+            $pointsRes = Invoke-ApiHttpGet -Url $pointsUrl -Headers $Headers -JobName "PointsForObsOnly" -TimeoutSec 30
+            if (-not $pointsRes.Succeeded -or [string]::IsNullOrWhiteSpace($pointsRes.Body)) {
                 return $false
             }
-            $pointsJson = $pointsJob | Receive-Job
-            Remove-Job -Job $pointsJob -Force
+            $pointsJson = $pointsRes.Body
             $pointsData = $pointsJson | ConvertFrom-Json
             $stationId = Resolve-StationIdForLocation -PointsData $pointsData -Headers $Headers -LocationKey $LocationKey
         }
@@ -6037,17 +6393,12 @@ function Get-NWSObservations {
             }
             
             Write-Verbose "Fetching observation stations from: $observationStationsUrl"
-            $stationsJob = Start-ApiJob -Url $observationStationsUrl -Headers $Headers -JobName "ObservationStations"
-            Wait-Job -Job $stationsJob | Out-Null
-            
-            if ($stationsJob.State -ne 'Completed') {
-                Write-Verbose "Failed to fetch observation stations: $($stationsJob | Receive-Job)"
-                Remove-Job -Job $stationsJob -Force
+            $stationsRes = Invoke-ApiHttpGet -Url $observationStationsUrl -Headers $Headers -JobName "ObservationStations" -TimeoutSec 30
+            if (-not $stationsRes.Succeeded) {
+                Write-Verbose "Failed to fetch observation stations: $($stationsRes.ErrorMessage)"
                 return $null
             }
-            
-            $stationsJson = $stationsJob | Receive-Job
-            Remove-Job -Job $stationsJob
+            $stationsJson = $stationsRes.Body
             
             if ([string]::IsNullOrWhiteSpace($stationsJson)) {
                 Write-Verbose "Empty response from observation stations API"
@@ -6107,39 +6458,14 @@ function Get-NWSObservations {
     }
 }
 
-# Function to create and execute API jobs
+# Wrapper preserved for clarity: executes non-blocking HTTP GET via shared HttpClient (no Start-Job/remoting).
 function Start-ApiJob {
     param(
         [string]$Url,
         [hashtable]$Headers,
         [string]$JobName
     )
-    
-    Write-Verbose "Starting API job: $JobName"
-    
-    $job = Start-Job -ScriptBlock {
-        param($url, $hdrs)
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        try {
-            $response = Invoke-RestMethod -Uri $url -Method Get -Headers $hdrs -ErrorAction Stop -TimeoutSec 30
-            return $response | ConvertTo-Json -Depth 10
-        }
-        catch {
-            $errorInfo = @{
-                Error = $true
-                Message = $_.Exception.Message
-                InnerException = if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $null }
-                StatusCode = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $null }
-                StatusDescription = if ($_.Exception.Response) { $_.Exception.Response.StatusDescription } else { $null }
-            }
-            # Write error to error stream so it can be captured
-            Write-Error -Message $errorInfo.Message -Exception $_.Exception
-            # Also return as JSON for structured error handling
-            return ($errorInfo | ConvertTo-Json -Compress)
-        }
-    } -ArgumentList $Url, $Headers
-    
-    return $job
+    return (Start-ApiTask -Url $Url -Headers $Headers -JobName $JobName -TimeoutSec 30)
 }
 
 # Read persisted AirNow API key: User env (primary), Machine, then current process
@@ -6463,33 +6789,11 @@ function Update-WeatherData {
         
         # Re-fetch points data
         $pointsUrl = "https://api.weather.gov/points/$lat,$lon"
-        $pointsJob = Start-ApiJob -Url $pointsUrl -Headers $headers -JobName "PointsData"
-        
-        # Wait for job with timeout
-        $jobResult = Wait-Job -Job $pointsJob -Timeout 30
-        if (-not $jobResult) {
-            Stop-Job -Job $pointsJob
-            Remove-Job -Job $pointsJob -Force
-            throw "Points data job timed out after 30 seconds"
+        $pointsRes = Invoke-ApiHttpGet -Url $pointsUrl -Headers $headers -JobName "PointsData" -TimeoutSec 30
+        if (-not $pointsRes.Succeeded) {
+            throw "Points data request failed: $($pointsRes.ErrorMessage)"
         }
-        
-        if ($pointsJob.State -eq 'Failed') {
-            $errorMsg = try { 
-                $pointsJob | Receive-Job -ErrorAction SilentlyContinue
-                "Job failed with state: $($pointsJob.State)"
-            } catch { 
-                "Job failed with state: $($pointsJob.State)" 
-            }
-            Remove-Job -Job $pointsJob -Force
-            throw "Points data job failed: $errorMsg"
-        } elseif ($pointsJob.State -ne 'Completed') { 
-            $errorMsg = try { $pointsJob | Receive-Job } catch { "Job failed with state: $($pointsJob.State)" }
-            Remove-Job -Job $pointsJob -Force
-            throw "Points data job failed: $errorMsg"
-        }
-        
-        $pointsJson = $pointsJob | Receive-Job
-        Remove-Job -Job $pointsJob
+        $pointsJson = $pointsRes.Body
         
         if ([string]::IsNullOrWhiteSpace($pointsJson)) { 
             throw "Empty response from points API"
@@ -6616,269 +6920,111 @@ function Update-WeatherData {
             $jobsToWaitFor += $refreshLatestObsJob
         }
         
-        # Wait for jobs (same as initial load - wait indefinitely, no timeout)
-        # Jobs have their own 30-second timeout in Start-ApiJob
-        Wait-Job -Job $jobsToWaitFor | Out-Null
-        
-        # Check forecast job - allow partial failure
         $forecastData = $null
         $forecastFailed = $false
-        if ($forecastJob.State -eq 'Failed') {
-            # Capture detailed error information from job
-            $errorDetails = @()
-            try {
-                # First, try to get output (might contain error JSON)
-                $jobOutput = $forecastJob | Receive-Job -ErrorVariable jobErrors -ErrorAction SilentlyContinue 2>&1
-                
-                # Check if output contains error JSON
-                foreach ($item in $jobOutput) {
-                    if ($item -is [System.Management.Automation.ErrorRecord]) {
-                        $errorDetails += $item.Exception.Message
-                        if ($item.Exception.InnerException) {
-                            $errorDetails += "Inner: $($item.Exception.InnerException.Message)"
-                        }
-                        if ($item.Exception.Response) {
-                            $errorDetails += "Response: $($item.Exception.Response.StatusCode) $($item.Exception.Response.StatusDescription)"
-                        }
-                    } elseif ($item) {
-                        $str = $item.ToString()
-                        # Check if it's a JSON error object
-                        try {
-                            $errorObj = $str | ConvertFrom-Json -ErrorAction SilentlyContinue
-                            if ($errorObj.Error) {
-                                $errorDetails += "Message: $($errorObj.Message)"
-                                if ($errorObj.InnerException) {
-                                    $errorDetails += "Inner: $($errorObj.InnerException)"
-                                }
-                                if ($errorObj.StatusCode) {
-                                    $errorDetails += "HTTP: $($errorObj.StatusCode) $($errorObj.StatusDescription)"
-                                }
-                            } else {
-                                if ($str -and $str -ne "") {
-                                    $errorDetails += $str
-                                }
-                            }
-                        } catch {
-                            if ($str -and $str -ne "") {
-                                $errorDetails += $str
-                            }
-                        }
-                    }
-                }
-                
-                # Also check error stream
-                if ($jobErrors) {
-                    foreach ($err in $jobErrors) {
-                        $errorDetails += $err.Exception.Message
-                        if ($err.Exception.InnerException) {
-                            $errorDetails += "Inner: $($err.Exception.InnerException.Message)"
-                        }
-                    }
-                }
-                
-                # Check job's error collection
-                if ($forecastJob.ChildJobs) {
-                    foreach ($childJob in $forecastJob.ChildJobs) {
-                        if ($childJob.Error) {
-                            foreach ($err in $childJob.Error) {
-                                $errorDetails += $err.Exception.Message
-                                if ($err.Exception.InnerException) {
-                                    $errorDetails += "Inner: $($err.Exception.InnerException.Message)"
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch {
-                $errorDetails += "Error capturing job error: $($_.Exception.Message)"
-            }
-            
-            $errorMsg = if ($errorDetails.Count -gt 0) {
-                ($errorDetails | Select-Object -First 5) -join "; "
-            } else {
-                "Job failed with state: $($forecastJob.State) - No error details captured"
-            }
-            
-            Write-Verbose "Forecast API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $forecastUrl - Error: $errorMsg"
-            Remove-Job -Job $forecastJob -Force
-            $forecastFailed = $true
-        } elseif ($forecastJob.State -ne 'Completed') {
-            Write-Verbose "Forecast API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $forecastUrl - Job in unexpected state: $($forecastJob.State)"
-            Remove-Job -Job $forecastJob -Force
-            $forecastFailed = $true
-        } else {
-            $forecastJson = $forecastJob | Receive-Job
-            if ([string]::IsNullOrWhiteSpace($forecastJson)) { 
-                Write-Verbose "Forecast API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $forecastUrl - Empty response from forecast API"
-                Remove-Job -Job $forecastJob -Force
-                $forecastFailed = $true
-            } else {
-                $forecastData = $forecastJson | ConvertFrom-Json
-                $forecastJson = $null
-                Write-Verbose "Forecast data retrieved successfully"
-                
-                # Extract elevation from forecast data
-                $script:elevationMeters = $forecastData.properties.elevation.value
-                $script:elevationFeet = [math]::Round($script:elevationMeters * 3.28084, 0)
-                Write-Verbose "Elevation: $script:elevationMeters meters ($script:elevationFeet feet)"
-            }
-        }
-        
-        # Check hourly job - allow partial failure
         $hourlyData = $null
         $hourlyFailed = $false
-        if ($hourlyJob.State -eq 'Failed') {
-            # Capture detailed error information from job
-            $errorDetails = @()
-            try {
-                # First, try to get output (might contain error JSON)
-                $jobOutput = $hourlyJob | Receive-Job -ErrorVariable jobErrors -ErrorAction SilentlyContinue 2>&1
-                
-                # Check if output contains error JSON
-                foreach ($item in $jobOutput) {
-                    if ($item -is [System.Management.Automation.ErrorRecord]) {
-                        $errorDetails += $item.Exception.Message
-                        if ($item.Exception.InnerException) {
-                            $errorDetails += "Inner: $($item.Exception.InnerException.Message)"
-                        }
-                        if ($item.Exception.Response) {
-                            $errorDetails += "Response: $($item.Exception.Response.StatusCode) $($item.Exception.Response.StatusDescription)"
-                        }
-                    } elseif ($item) {
-                        $str = $item.ToString()
-                        # Check if it's a JSON error object
-                        try {
-                            $errorObj = $str | ConvertFrom-Json -ErrorAction SilentlyContinue
-                            if ($errorObj.Error) {
-                                $errorDetails += "Message: $($errorObj.Message)"
-                                if ($errorObj.InnerException) {
-                                    $errorDetails += "Inner: $($errorObj.InnerException)"
-                                }
-                                if ($errorObj.StatusCode) {
-                                    $errorDetails += "HTTP: $($errorObj.StatusCode) $($errorObj.StatusDescription)"
-                                }
-                            } else {
-                                if ($str -and $str -ne "") {
-                                    $errorDetails += $str
-                                }
-                            }
-                        } catch {
-                            if ($str -and $str -ne "") {
-                                $errorDetails += $str
-                            }
-                        }
-                    }
-                }
-                
-                # Also check error stream
-                if ($jobErrors) {
-                    foreach ($err in $jobErrors) {
-                        $errorDetails += $err.Exception.Message
-                        if ($err.Exception.InnerException) {
-                            $errorDetails += "Inner: $($err.Exception.InnerException.Message)"
-                        }
-                    }
-                }
-                
-                # Check job's error collection
-                if ($hourlyJob.ChildJobs) {
-                    foreach ($childJob in $hourlyJob.ChildJobs) {
-                        if ($childJob.Error) {
-                            foreach ($err in $childJob.Error) {
-                                $errorDetails += $err.Exception.Message
-                                if ($err.Exception.InnerException) {
-                                    $errorDetails += "Inner: $($err.Exception.InnerException.Message)"
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch {
-                $errorDetails += "Error capturing job error: $($_.Exception.Message)"
-            }
-            
-            $errorMsg = if ($errorDetails.Count -gt 0) {
-                ($errorDetails | Select-Object -First 5) -join "; "
+        $alertsData = $null
+        $stationId = $null
+        $latestObservationFeature = $null
+        $script:aqiData = @{
+            ShowAqi = $false
+            CategoryName = $null
+            CategoryNumber = $null
+            O3AQI = $null
+            O3CategoryNumber = $null
+            PM25AQI = $null
+            PM25CategoryNumber = $null
+        }
+
+        try {
+            # Wait for all parallel API tasks (each has a 30s CancellationTokenSource)
+            [void](Wait-ApiTasks -Tasks $jobsToWaitFor -TimeoutSec 35)
+
+            # Check forecast task - allow partial failure
+            $forecastRes = Resolve-ApiTaskResult -TaskHandle $forecastJob
+            if (-not $forecastRes -or -not $forecastRes.Succeeded) {
+                $errMsg = if ($forecastRes -and $forecastRes.ErrorMessage) { $forecastRes.ErrorMessage } else { "Unknown error" }
+                Write-Verbose "Forecast API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $forecastUrl - Error: $errMsg"
+                $forecastFailed = $true
+            } elseif ([string]::IsNullOrWhiteSpace($forecastRes.Body)) {
+                Write-Verbose "Forecast API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $forecastUrl - Empty response from forecast API"
+                $forecastFailed = $true
             } else {
-                "Job failed with state: $($hourlyJob.State) - No error details captured"
+                try {
+                    $forecastData = $forecastRes.Body | ConvertFrom-Json
+                    Write-Verbose "Forecast data retrieved successfully"
+                    $script:elevationMeters = $forecastData.properties.elevation.value
+                    $script:elevationFeet = [math]::Round($script:elevationMeters * 3.28084, 0)
+                    Write-Verbose "Elevation: $script:elevationMeters meters ($script:elevationFeet feet)"
+                } catch {
+                    Write-Verbose "Forecast JSON parse failed for location: $lat,$lon - $($_.Exception.Message)"
+                    $forecastData = $null
+                    $forecastFailed = $true
+                }
             }
-            
-            Write-Verbose "Hourly API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $hourlyUrl - Error: $errorMsg"
-            Remove-Job -Job $hourlyJob -Force
-            $hourlyFailed = $true
-        } elseif ($hourlyJob.State -ne 'Completed') {
-            Write-Verbose "Hourly API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $hourlyUrl - Job in unexpected state: $($hourlyJob.State)"
-            Remove-Job -Job $hourlyJob -Force
-            $hourlyFailed = $true
-        } else {
-            $hourlyJson = $hourlyJob | Receive-Job
-            if ([string]::IsNullOrWhiteSpace($hourlyJson)) { 
+
+            # Check hourly task - allow partial failure
+            $hourlyRes = Resolve-ApiTaskResult -TaskHandle $hourlyJob
+            if (-not $hourlyRes -or -not $hourlyRes.Succeeded) {
+                $errMsg = if ($hourlyRes -and $hourlyRes.ErrorMessage) { $hourlyRes.ErrorMessage } else { "Unknown error" }
+                Write-Verbose "Hourly API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $hourlyUrl - Error: $errMsg"
+                $hourlyFailed = $true
+            } elseif ([string]::IsNullOrWhiteSpace($hourlyRes.Body)) {
                 Write-Verbose "Hourly API failed for location: $lat,$lon (Office: $office, Grid: $gridX,$gridY) - URL: $hourlyUrl - Empty response from hourly API"
-                Remove-Job -Job $hourlyJob -Force
                 $hourlyFailed = $true
             } else {
-                $hourlyData = $hourlyJson | ConvertFrom-Json
-                $hourlyJson = $null
-                Write-Verbose "Hourly data retrieved successfully"
-            }
-        }
-        
-        # Process alerts job - allow partial failure
-        $alertsData = $null
-        if ($alertsJob.State -eq 'Failed') {
-            Write-Verbose "Alerts API failed - continuing without alerts"
-            Remove-Job -Job $alertsJob -Force
-        } elseif ($alertsJob.State -ne 'Completed') {
-            Write-Verbose "Alerts API job in unexpected state: $($alertsJob.State) - continuing without alerts"
-            Remove-Job -Job $alertsJob -Force
-        } else {
-            $alertsJson = $alertsJob | Receive-Job
-            Remove-Job -Job $alertsJob
-            if (-not [string]::IsNullOrWhiteSpace($alertsJson)) {
                 try {
-                    $alertsData = $alertsJson | ConvertFrom-Json
-                    $alertsJson = $null
+                    $hourlyData = $hourlyRes.Body | ConvertFrom-Json
+                    Write-Verbose "Hourly data retrieved successfully"
+                } catch {
+                    Write-Verbose "Hourly JSON parse failed for location: $lat,$lon - $($_.Exception.Message)"
+                    $hourlyData = $null
+                    $hourlyFailed = $true
+                }
+            }
+
+            # Process alerts task - allow partial failure
+            $alertsRes = Resolve-ApiTaskResult -TaskHandle $alertsJob
+            if (-not $alertsRes -or -not $alertsRes.Succeeded) {
+                $errMsg = if ($alertsRes -and $alertsRes.ErrorMessage) { $alertsRes.ErrorMessage } else { "Unknown error" }
+                Write-Verbose "Alerts API failed - continuing without alerts ($errMsg)"
+            } elseif (-not [string]::IsNullOrWhiteSpace($alertsRes.Body)) {
+                try {
+                    $alertsData = $alertsRes.Body | ConvertFrom-Json
                     Write-Verbose "Alerts data retrieved successfully"
                 } catch {
                     Write-Verbose "Failed to parse alerts data: $($_.Exception.Message)"
                 }
             }
-        }
 
-        # Process wildfire jobs - non-blocking; never wipe a good prior list on source failure/429.
-        if ($wildFireJob -or $irwinWildFireJob) {
-            $previousWildFires = @($script:wildFireIncidents)
-            $wfData = Receive-WildFireJobData -Job $wildFireJob -Label 'WFIGS' -Source $script:WILDFIRE_SOURCE_WFIGS
-            $irwinData = Receive-WildFireJobData -Job $irwinWildFireJob -Label 'IRWIN' -Source $script:WILDFIRE_SOURCE_IRWIN
-            if ($null -eq $wfData -and $null -eq $irwinData) {
-                Write-Verbose "Wildfire: no source returned data - keeping previous list ($($previousWildFires.Count))"
-                $script:wildFireIncidents = $previousWildFires
-            } else {
-                $script:wildFireIncidents = @(Get-MergedWildFireIncidents -WfigsData $wfData -IrwinData $irwinData -Lat ([double]$lat) -Lon ([double]$lon) -TimeZoneId $TimeZone -ValidateInciWeb $true)
-                Write-VerboseWildFireSummary -Incidents $script:wildFireIncidents -Context 'Wildfire update'
-                $wfData = $null
-                $irwinData = $null
-                Clear-LargeTransientMemory
+            # Process wildfire tasks - non-blocking; never wipe a good prior list on source failure/429.
+            if ($wildFireJob -or $irwinWildFireJob) {
+                $previousWildFires = @($script:wildFireIncidents)
+                $wfData = Receive-WildFireJobData -Job $wildFireJob -Label 'WFIGS' -Source $script:WILDFIRE_SOURCE_WFIGS
+                $irwinData = Receive-WildFireJobData -Job $irwinWildFireJob -Label 'IRWIN' -Source $script:WILDFIRE_SOURCE_IRWIN
+                if ($null -eq $wfData -and $null -eq $irwinData) {
+                    Write-Verbose "Wildfire: no source returned data - keeping previous list ($($previousWildFires.Count))"
+                    $script:wildFireIncidents = $previousWildFires
+                } else {
+                    $script:wildFireIncidents = @(Get-MergedWildFireIncidents -WfigsData $wfData -IrwinData $irwinData -Lat ([double]$lat) -Lon ([double]$lon) -TimeZoneId $TimeZone -ValidateInciWeb $true)
+                    Write-VerboseWildFireSummary -Incidents $script:wildFireIncidents -Context 'Wildfire update'
+                    $wfData = $null
+                    $irwinData = $null
+                    Clear-LargeTransientMemory
+                }
+            } elseif ($wildFireSkippedCooldown) {
+                Write-Verbose "Wildfire: left previous list intact during source cooldown ($($script:wildFireIncidents.Count) incident(s))"
             }
-        } elseif ($wildFireSkippedCooldown) {
-            Write-Verbose "Wildfire: left previous list intact during source cooldown ($($script:wildFireIncidents.Count) incident(s))"
-        }
-        
-        # Process stations job and fetch observations data if timezone is provided
-        $stationId = $null
-        if ($stationsJob) {
-            if ($stationsJob.State -eq 'Failed') {
-                Write-Verbose "Observation stations API failed - continuing without observations"
-                Remove-Job -Job $stationsJob -Force
-            } elseif ($stationsJob.State -ne 'Completed') {
-                Write-Verbose "Observation stations job in unexpected state: $($stationsJob.State) - continuing without observations"
-                Remove-Job -Job $stationsJob -Force
-            } else {
-                $stationsJson = $stationsJob | Receive-Job
-                Remove-Job -Job $stationsJob
-                if (-not [string]::IsNullOrWhiteSpace($stationsJson)) {
+
+            # Process stations task and fetch observations data if timezone is provided
+            if ($stationsJob) {
+                $stationsRes = Resolve-ApiTaskResult -TaskHandle $stationsJob
+                if (-not $stationsRes -or -not $stationsRes.Succeeded) {
+                    Write-Verbose "Observation stations API failed - continuing without observations ($($stationsRes.ErrorMessage))"
+                } elseif (-not [string]::IsNullOrWhiteSpace($stationsRes.Body)) {
                     try {
-                        $stationsData = $stationsJson | ConvertFrom-Json
+                        $stationsData = $stationsRes.Body | ConvertFrom-Json
                         if ($stationsData.features.Count -gt 0) {
                             $stationId = $stationsData.features[0].properties.stationIdentifier
                             Write-Verbose "Using observation station: $stationId"
@@ -6886,12 +7032,10 @@ function Update-WeatherData {
                             if ($locationKeyForObs) {
                                 Set-CachedStationId -LocationKey $locationKeyForObs -StationId $stationId
                             }
-                            
-                            # Fetch observations with pagination support (honors 1-hour history stale window)
+
                             if (-not $needHistoricalObservations) {
                                 Write-Verbose "Skipping historical observations fetch (still within stale window)"
                             } else {
-                                # Calculate time range (last 7 days for observations)
                                 $endTime = Get-Date
                                 $startTime = $endTime.AddDays(-7)
                                 $startTimeStr = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -6899,10 +7043,8 @@ function Update-WeatherData {
                                 $observationsUrl = "https://api.weather.gov/stations/$stationId/observations?start=$startTimeStr&end=$endTimeStr"
                                 Write-Verbose "GET: $observationsUrl"
                                 Write-Verbose "Fetching historical observations from NWS observation stations API"
-                                
-                                # Use helper function to fetch all observations with pagination
+
                                 $observationsData = Get-AllObservationsWithPagination -ObservationsUrl $observationsUrl -Headers $headers
-                                
                                 if ($null -ne $observationsData) {
                                     Write-Verbose "Processing $($observationsData.features.Count) observations"
                                     $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $TimeZone
@@ -6919,8 +7061,6 @@ function Update-WeatherData {
                                     $script:observationsData = $null
                                 }
                             }
-                            
-                            # Observations processed inline with pagination support
                         } else {
                             Write-Verbose "No observation stations found"
                         }
@@ -6929,97 +7069,75 @@ function Update-WeatherData {
                     }
                 }
             }
-        }
-        
-        # Observations are now processed inline above with pagination support
-        # No need to wait for or process a job here
-        if ($TimeZone -and $pointsData -and $null -eq $script:observationsData) {
-            # If stations job wasn't started but timezone is provided, set observations to null
-            $script:observationsData = $null
-        }
-        
-        # Update global variables (only if data is available)
-        if ($forecastData) {
-            $script:forecastData = Optimize-NwsForecastData -ForecastData $forecastData
-        }
-        if ($hourlyData) {
-            $script:hourlyData = Optimize-NwsHourlyData -HourlyData $hourlyData
-        }
-        if ($alertsData) {
-            $script:alertsData = Optimize-NwsAlertsData -AlertsData $alertsData
-        } else {
-            $script:alertsData = $alertsData
-        }
 
-        # Process AQI job - non-fatal on errors
-        $script:aqiData = @{
-            ShowAqi = $false
-            CategoryName = $null
-            CategoryNumber = $null
-            O3AQI = $null
-            O3CategoryNumber = $null
-            PM25AQI = $null
-            PM25CategoryNumber = $null
-        }
-        if ($aqiJob) {
-            if ($aqiJob.State -eq 'Completed') {
-                $aqiJobErrors = @()
-                $aqiJson = $aqiJob | Receive-Job -ErrorVariable aqiJobErrors -ErrorAction SilentlyContinue
-                if ($aqiJobErrors -and $aqiJobErrors.Count -gt 0) {
-                    $aqiErrMsg = ($aqiJobErrors | ForEach-Object { $_.Exception.Message } | Select-Object -Unique) -join "; "
-                    Write-Verbose "AirNow AQI non-blocking failure details: $aqiErrMsg"
-                }
-                if (-not [string]::IsNullOrWhiteSpace($aqiJson)) {
-                    try {
-                        $airNowData = $aqiJson | ConvertFrom-Json
-                        $script:aqiData = Get-AirNowAqiData -AirNowData $airNowData
-                        if ($script:aqiData.ShowAqi) {
-                            Write-Verbose "AirNow AQI display enabled (highest category $($script:aqiData.CategoryNumber))"
-                        } else {
-                            Write-Verbose "AirNow AQI data retrieved but display is suppressed by AQI rules"
+            if ($TimeZone -and $pointsData -and $null -eq $script:observationsData) {
+                $script:observationsData = $null
+            }
+
+            # Update global variables (only if data is available)
+            if ($forecastData) {
+                $script:forecastData = Optimize-NwsForecastData -ForecastData $forecastData
+            }
+            if ($hourlyData) {
+                $script:hourlyData = Optimize-NwsHourlyData -HourlyData $hourlyData
+            }
+            if ($alertsData) {
+                $script:alertsData = Optimize-NwsAlertsData -AlertsData $alertsData
+            } else {
+                $script:alertsData = $alertsData
+            }
+
+            # Process AQI task - non-fatal on errors
+            if ($aqiJob) {
+                $aqiRes = Resolve-ApiTaskResult -TaskHandle $aqiJob
+                if ($aqiRes -and $aqiRes.Succeeded) {
+                    if (-not [string]::IsNullOrWhiteSpace($aqiRes.Body)) {
+                        try {
+                            $airNowData = $aqiRes.Body | ConvertFrom-Json
+                            $script:aqiData = Get-AirNowAqiData -AirNowData $airNowData
+                            if ($script:aqiData.ShowAqi) {
+                                Write-Verbose "AirNow AQI display enabled (highest category $($script:aqiData.CategoryNumber))"
+                            } else {
+                                Write-Verbose "AirNow AQI data retrieved but display is suppressed by AQI rules"
+                            }
+                        } catch {
+                            Write-Verbose "Failed to parse AirNow AQI data: $($_.Exception.Message)"
                         }
-                    } catch {
-                        Write-Verbose "Failed to parse AirNow AQI data: $($_.Exception.Message)"
+                    } else {
+                        Write-Verbose "AirNow AQI API returned empty payload; AQI line suppressed"
                     }
                 } else {
-                    Write-Verbose "AirNow AQI API returned empty payload; AQI line suppressed"
-                }
-                Remove-Job -Job $aqiJob -Force -ErrorAction SilentlyContinue
-            } else {
-                Write-Verbose "AirNow AQI API failed - continuing without AQI output"
-                Remove-Job -Job $aqiJob -Force -ErrorAction SilentlyContinue
-            }
-        }
-        
-        # When station ID is cached, still preload history without re-listing stations (respect 1-hour stale window)
-        if ($needHistoricalObservations -and $null -eq $stationId -and $cachedStationForLatest -and $TimeZone) {
-            $stationId = $cachedStationForLatest
-            $endTime = Get-Date
-            $startTime = $endTime.AddDays(-7)
-            $startTimeStr = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            $endTimeStr = $endTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            $observationsUrl = "https://api.weather.gov/stations/$stationId/observations?start=$startTimeStr&end=$endTimeStr"
-            Write-Verbose "GET: $observationsUrl (cached station history preload)"
-            $observationsData = Get-AllObservationsWithPagination -ObservationsUrl $observationsUrl -Headers $headers
-            if ($null -ne $observationsData) {
-                $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $TimeZone
-                $observationsData = $null
-                Clear-LargeTransientMemory -ForceCollect
-                if ($null -ne $script:observationsData) {
-                    $script:observationsLastFetchTime = Get-Date
+                    Write-Verbose "AirNow AQI API failed - continuing without AQI output ($($aqiRes.ErrorMessage))"
                 }
             }
-        } elseif (-not $needHistoricalObservations -and $cachedStationForLatest) {
-            Write-Verbose "Cached-station history preload skipped (observations still fresh)"
-        }
 
-        $latestObservationFeature = $null
-        if ($refreshLatestObsJob) {
-            if ($refreshLatestObsJob.State -eq 'Completed') {
-                $latestJson = $refreshLatestObsJob | Receive-Job
-                if (-not [string]::IsNullOrWhiteSpace($latestJson)) {
+            # When station ID is cached, still preload history without re-listing stations (respect 1-hour stale window)
+            if ($needHistoricalObservations -and $null -eq $stationId -and $cachedStationForLatest -and $TimeZone) {
+                $stationId = $cachedStationForLatest
+                $endTime = Get-Date
+                $startTime = $endTime.AddDays(-7)
+                $startTimeStr = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                $endTimeStr = $endTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                $observationsUrl = "https://api.weather.gov/stations/$stationId/observations?start=$startTimeStr&end=$endTimeStr"
+                Write-Verbose "GET: $observationsUrl (cached station history preload)"
+                $observationsData = Get-AllObservationsWithPagination -ObservationsUrl $observationsUrl -Headers $headers
+                if ($null -ne $observationsData) {
+                    $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $TimeZone
+                    $observationsData = $null
+                    Clear-LargeTransientMemory -ForceCollect
+                    if ($null -ne $script:observationsData) {
+                        $script:observationsLastFetchTime = Get-Date
+                    }
+                }
+            } elseif (-not $needHistoricalObservations -and $cachedStationForLatest) {
+                Write-Verbose "Cached-station history preload skipped (observations still fresh)"
+            }
+
+            if ($refreshLatestObsJob) {
+                $latestRes = Resolve-ApiTaskResult -TaskHandle $refreshLatestObsJob
+                if ($latestRes -and $latestRes.Succeeded -and -not [string]::IsNullOrWhiteSpace($latestRes.Body)) {
                     try {
-                        $latestData = $latestJson | ConvertFrom-Json
+                        $latestData = $latestRes.Body | ConvertFrom-Json
                         if ($latestData.type -eq 'Feature') {
                             $latestObservationFeature = $latestData
                         } elseif ($latestData.features -and $latestData.features.Count -gt 0) {
@@ -7029,10 +7147,11 @@ function Update-WeatherData {
                         Write-Verbose "Failed to parse latest observation on refresh: $($_.Exception.Message)"
                     }
                 }
+            } elseif ($script:observationStationId) {
+                $latestObservationFeature = Get-NWSLatestObservation -StationId $script:observationStationId -Headers $headers
             }
-            Remove-Job -Job $refreshLatestObsJob -Force -ErrorAction SilentlyContinue
-        } elseif ($script:observationStationId) {
-            $latestObservationFeature = Get-NWSLatestObservation -StationId $script:observationStationId -Headers $headers
+        } finally {
+            Close-ApiTasks -Tasks $jobsToWaitFor
         }
         
         # Update current conditions (only if hourly data is available)
@@ -7082,50 +7201,30 @@ function Update-WeatherData {
         
         # Refresh NOAA station data in parallel (non-blocking, don't fail if it errors)
         try {
-            # Start fetching NOAA stations.json in parallel
-            $noaaStationsJob = Start-Job -ScriptBlock {
-                param($lat, $lon)
-                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                try {
-                    $apiUrl = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
-                    Write-Verbose "NOAA Tide API call: GET $apiUrl"
-                    $apiResponse = Invoke-RestMethod -Uri $apiUrl -Method Get -ErrorAction Stop -TimeoutSec 30
-                    $stationsCount = if ($apiResponse.stations) { $apiResponse.stations.Count } else { 0 }
-                    Write-Verbose "NOAA Tide Stations API response received successfully: $stationsCount stations"
-                    return @{
-                        Success = $true
-                        Stations = $apiResponse.stations
-                        Lat = $lat
-                        Lon = $lon
-                    }
-                } catch {
-                    Write-Verbose "NOAA Tide Stations API call failed: $($_.Exception.Message)"
-                    return @{
-                        Success = $false
-                        Error = $_.Exception.Message
-                        Lat = $lat
-                        Lon = $lon
-                    }
-                }
-            } -ArgumentList $lat, $lon
-            
+            if ($null -ne $script:noaaStationsTask) {
+                Close-ApiTasks -Tasks @($script:noaaStationsTask)
+                $script:noaaStationsTask = $null
+            }
+            $noaaUrl = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
+            Write-Verbose "NOAA Tide API call: GET $noaaUrl"
+            $noaaStationsTask = Start-ApiTask -Url $noaaUrl -Headers @{} -JobName "NoaaStations" -TimeoutSec 30
+
             # Wait briefly for NOAA stations (non-blocking - don't delay refresh)
-            $jobResult = Wait-Job -Job $noaaStationsJob -Timeout 2
-            if ($jobResult) {
-                $script:noaaStationsData = $noaaStationsJob | Receive-Job
-                Remove-Job -Job $noaaStationsJob
+            $noaaDone = Wait-ApiTasks -Tasks @($noaaStationsTask) -TimeoutSec 2
+            if ($noaaDone) {
+                try {
+                    $script:noaaStationsData = Convert-NoaaStationsTaskToData -TaskHandle $noaaStationsTask -Lat ([double]$lat) -Lon ([double]$lon)
+                } finally {
+                    Close-ApiTasks -Tasks @($noaaStationsTask)
+                }
                 if ($script:noaaStationsData -and $script:noaaStationsData.Success) {
                     Write-Verbose "NOAA stations data refreshed successfully"
-                    # Process and store NOAA station
                     if ($Noaa -and $Noaa.Trim() -ne "") {
-                        # Use override station ID
                         Set-GfNoaaStationForLocation -Station (Get-NoaaTideStationById -StationId $Noaa.Trim() -Lat ([double]$lat) -Lon ([double]$lon)) -Lat ([double]$lat) -Lon ([double]$lon)
                     } else {
-                        # Normal station selection for this refresh's coordinates
                         Set-GfNoaaStationForLocation -Station (Get-NoaaTideStation -Lat ([double]$lat) -Lon ([double]$lon) -PreFetchedStations $script:noaaStationsData.Stations) -Lat ([double]$lat) -Lon ([double]$lon)
                     }
                     if ($script:noaaStation) {
-                        # Fetch tide predictions for the station
                         try {
                             $script:noaaStation.tideData = Get-NoaaTidePredictions -StationId $script:noaaStation.stationId -TimeZone $TimeZone
                         } catch {
@@ -7135,17 +7234,11 @@ function Update-WeatherData {
                     Clear-LargeTransientMemory -ForceCollect
                 }
             } else {
-                # Job still running - remove any previous stored job to avoid leak, then store new reference
-                if ($null -ne $script:noaaStationsJob) {
-                    Remove-Job -Job $script:noaaStationsJob -Force -ErrorAction SilentlyContinue
-                    $script:noaaStationsJob = $null
-                }
-                $script:noaaStationsJob = $noaaStationsJob
+                $script:noaaStationsTask = $noaaStationsTask
                 Write-Verbose "NOAA stations refresh still in progress (non-blocking)"
             }
         } catch {
             Write-Verbose "Error refreshing NOAA station data: $($_.Exception.Message)"
-            # Continue without NOAA data - don't fail the refresh
         }
         
         # Determine if refresh was successful
@@ -7561,33 +7654,9 @@ if ($script:gfAdvancedMode) {
 if (-not $script:gfBootFromCache) {
 # --- START NOAA STATIONS FETCH IN PARALLEL (doesn't depend on NWS data) ---
 Write-Verbose "Starting NOAA stations.json fetch in parallel"
-$noaaStationsJob = Start-Job -ScriptBlock {
-    param($lat, $lon)
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    try {
-        $apiUrl = "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json"
-        Write-Verbose "NOAA Tide API call: GET $apiUrl"
-        $apiResponse = Invoke-RestMethod -Uri $apiUrl -Method Get -ErrorAction Stop -TimeoutSec 30
-        $stationsCount = if ($apiResponse.stations) { $apiResponse.stations.Count } else { 0 }
-        Write-Verbose "NOAA Tide Stations API response received successfully: $stationsCount stations"
-        return @{
-            Success = $true
-            Stations = $apiResponse.stations
-            Lat = $lat
-            Lon = $lon
-        }
-    } catch {
-        Write-Verbose "NOAA Tide Stations API call failed: $($_.Exception.Message)"
-        return @{
-            Success = $false
-            Error = $_.Exception.Message
-            Lat = $lat
-            Lon = $lon
-        }
-    }
-} -ArgumentList $lat, $lon
+$noaaStationsTask = Start-ApiTask -Url "https://api.tidesandcurrents.noaa.gov/mdapi/prod/webapi/stations.json" -Headers @{} -JobName "NoaaStations" -TimeoutSec 30
 } else {
-    $noaaStationsJob = $null
+    $noaaStationsTask = $null
     $script:noaaStationsData = $null
     $pointsData = $null
     $timeZone = $script:timeZone
@@ -7613,27 +7682,22 @@ Write-Verbose "Starting API call for NWS points data."
 $pointsUrl = "https://api.weather.gov/points/$lat,$lon"
 Write-Verbose "GET: $pointsUrl"
 
-$pointsJob = Start-ApiJob -Url $pointsUrl -Headers $headers -JobName "PointsData"
-
-Wait-Job -Job $pointsJob | Out-Null
-
-if ($pointsJob.State -ne 'Completed') { 
-    Write-Error "The points data job failed: $($pointsJob | Receive-Job)"; 
-    Remove-Job -Job $pointsJob; 
-    exit 1 
+$pointsRes = Invoke-ApiHttpGet -Url $pointsUrl -Headers $headers -JobName "PointsData" -TimeoutSec 30
+if (-not $pointsRes.Succeeded) {
+    Close-ApiTasks -Tasks @($noaaStationsTask)
+    Dispose-GfHttpClient
+    Write-Error "The points data request failed: $($pointsRes.ErrorMessage)"
+    exit 1
 }
-
-$pointsJson = $pointsJob | Receive-Job
-if ([string]::IsNullOrWhiteSpace($pointsJson)) { 
-    Write-Error "Empty response from points API job."; 
-    Remove-Job -Job $pointsJob; 
-    exit 1 
+$pointsJson = $pointsRes.Body
+if ([string]::IsNullOrWhiteSpace($pointsJson)) {
+    Close-ApiTasks -Tasks @($noaaStationsTask)
+    Dispose-GfHttpClient
+    Write-Error "Empty response from points API."
+    exit 1
 }
-
 $pointsData = $pointsJson | ConvertFrom-Json
 Write-Verbose "Points data retrieved successfully"
-
-Remove-Job -Job $pointsJob
 
 # Extract forecast URLs directly from Points API response
 # This ensures we use the correct office code (e.g., AER vs AFC)
@@ -7721,66 +7785,54 @@ $jobsToWaitFor = @($forecastJob, $hourlyJob)
 if ($aqiJob) { $jobsToWaitFor += $aqiJob }
 if ($latestObsJob) { $jobsToWaitFor += $latestObsJob }
 if ($stationsForLatestJob) { $jobsToWaitFor += $stationsForLatestJob }
-Wait-Job -Job $jobsToWaitFor | Out-Null
 
-# --- COLLECT RESULTS AND HANDLE ERRORS ---
-if ($forecastJob.State -ne 'Completed') { 
-    Write-Error "The forecast data job failed: $($forecastJob | Receive-Job)"; 
-    Remove-Job -Job $jobsToWaitFor; 
-    exit 1 
-}
+try {
+    [void](Wait-ApiTasks -Tasks $jobsToWaitFor -TimeoutSec 35)
 
-$forecastJson = $forecastJob | Receive-Job
-if ([string]::IsNullOrWhiteSpace($forecastJson)) { 
-    Write-Error "Empty response from forecast API job."; 
-    Remove-Job -Job $jobsToWaitFor; 
-    exit 1 
-}
+    $forecastRes = Resolve-ApiTaskResult -TaskHandle $forecastJob
+    if (-not $forecastRes -or -not $forecastRes.Succeeded) {
+        Close-ApiTasks -Tasks @($noaaStationsTask)
+        Write-Error "The forecast data request failed: $($forecastRes.ErrorMessage)"
+        exit 1
+    }
+    if ([string]::IsNullOrWhiteSpace($forecastRes.Body)) {
+        Close-ApiTasks -Tasks @($noaaStationsTask)
+        Write-Error "Empty response from forecast API."
+        exit 1
+    }
+    $forecastData = $forecastRes.Body | ConvertFrom-Json
+    $forecastData = Optimize-NwsForecastData -ForecastData $forecastData
+    Write-Verbose "Forecast data retrieved successfully"
+    $script:forecastData = $forecastData
 
-$forecastData = $forecastJson | ConvertFrom-Json
-$forecastJson = $null
-$forecastData = Optimize-NwsForecastData -ForecastData $forecastData
-Write-Verbose "Forecast data retrieved successfully"
+    $elevationMeters = $forecastData.properties.elevation.value
+    $elevationFeet = [math]::Round($elevationMeters * 3.28084, 0)
+    $script:elevationFeet = $elevationFeet
+    Write-Verbose "Elevation: $elevationMeters meters ($elevationFeet feet)"
 
-# Set script-scoped variable for refresh operations
-$script:forecastData = $forecastData
+    $hourlyRes = Resolve-ApiTaskResult -TaskHandle $hourlyJob
+    if (-not $hourlyRes -or -not $hourlyRes.Succeeded) {
+        Close-ApiTasks -Tasks @($noaaStationsTask)
+        Write-Error "The hourly data request failed: $($hourlyRes.ErrorMessage)"
+        exit 1
+    }
+    if ([string]::IsNullOrWhiteSpace($hourlyRes.Body)) {
+        Close-ApiTasks -Tasks @($noaaStationsTask)
+        Write-Error "Empty response from hourly API."
+        exit 1
+    }
+    $hourlyData = $hourlyRes.Body | ConvertFrom-Json
+    $hourlyData = Optimize-NwsHourlyData -HourlyData $hourlyData
+    Write-Verbose "Hourly data retrieved successfully"
+    $script:hourlyData = $hourlyData
+    Clear-LargeTransientMemory
 
-# Extract elevation from forecast data
-$elevationMeters = $forecastData.properties.elevation.value
-$elevationFeet = [math]::Round($elevationMeters * 3.28084, 0)
-$script:elevationFeet = $elevationFeet
-Write-Verbose "Elevation: $elevationMeters meters ($elevationFeet feet)"
-
-if ($hourlyJob.State -ne 'Completed') { 
-    Write-Error "The hourly data job failed: $($hourlyJob | Receive-Job)"; 
-    Remove-Job -Job $jobsToWaitFor; 
-    exit 1 
-}
-
-$hourlyJson = $hourlyJob | Receive-Job
-if ([string]::IsNullOrWhiteSpace($hourlyJson)) { 
-    Write-Error "Empty response from hourly API job."; 
-    Remove-Job -Job $jobsToWaitFor; 
-    exit 1 
-}
-
-$hourlyData = $hourlyJson | ConvertFrom-Json
-$hourlyJson = $null
-$hourlyData = Optimize-NwsHourlyData -HourlyData $hourlyData
-Write-Verbose "Hourly data retrieved successfully"
-
-# Set script-scoped variable for refresh operations
-$script:hourlyData = $hourlyData
-Remove-Job -Job @($forecastJob, $hourlyJob)
-Clear-LargeTransientMemory
-
-$latestObservationFeature = $null
-if ($latestObsJob) {
-    if ($latestObsJob.State -eq 'Completed') {
-        $latestJson = $latestObsJob | Receive-Job
-        if (-not [string]::IsNullOrWhiteSpace($latestJson)) {
+    $latestObservationFeature = $null
+    if ($latestObsJob) {
+        $latestRes = Resolve-ApiTaskResult -TaskHandle $latestObsJob
+        if ($latestRes -and $latestRes.Succeeded -and -not [string]::IsNullOrWhiteSpace($latestRes.Body)) {
             try {
-                $latestData = $latestJson | ConvertFrom-Json
+                $latestData = $latestRes.Body | ConvertFrom-Json
                 if ($latestData.type -eq 'Feature') {
                     $latestObservationFeature = $latestData
                 } elseif ($latestData.features -and $latestData.features.Count -gt 0) {
@@ -7790,57 +7842,51 @@ if ($latestObsJob) {
                 Write-Verbose "Failed to parse latest observation: $($_.Exception.Message)"
             }
         }
-    }
-    Remove-Job -Job $latestObsJob -Force -ErrorAction SilentlyContinue
-} elseif ($stationsForLatestJob) {
-    $resolvedStationId = Resolve-StationIdForLocation -PointsData $pointsData -Headers $headers -LocationKey $script:locationKey -StationsJob $stationsForLatestJob
-    if ($resolvedStationId) {
-        $latestObservationFeature = Get-NWSLatestObservation -StationId $resolvedStationId -Headers $headers
-    }
-}
-
-# --- COLLECT AQI DATA (NON-FATAL) ---
-$aqiData = @{
-    ShowAqi = $false
-    CategoryName = $null
-    CategoryNumber = $null
-    O3AQI = $null
-    O3CategoryNumber = $null
-    PM25AQI = $null
-    PM25CategoryNumber = $null
-}
-if ($aqiJob) {
-    if ($aqiJob.State -eq 'Completed') {
-        $aqiJobErrors = @()
-        $aqiJson = $aqiJob | Receive-Job -ErrorVariable aqiJobErrors -ErrorAction SilentlyContinue
-        if ($aqiJobErrors -and $aqiJobErrors.Count -gt 0) {
-            $aqiErrMsg = ($aqiJobErrors | ForEach-Object { $_.Exception.Message } | Select-Object -Unique) -join "; "
-            Write-Verbose "AirNow AQI non-blocking failure details: $aqiErrMsg"
+    } elseif ($stationsForLatestJob) {
+        $resolvedStationId = Resolve-StationIdForLocation -PointsData $pointsData -Headers $headers -LocationKey $script:locationKey -StationsJob $stationsForLatestJob
+        if ($resolvedStationId) {
+            $latestObservationFeature = Get-NWSLatestObservation -StationId $resolvedStationId -Headers $headers
         }
-        if (-not [string]::IsNullOrWhiteSpace($aqiJson)) {
-            try {
-                $airNowData = $aqiJson | ConvertFrom-Json
-                $aqiData = Get-AirNowAqiData -AirNowData $airNowData
-                if ($aqiData.ShowAqi) {
-                    Write-Verbose "AirNow AQI display enabled (highest category $($aqiData.CategoryNumber))"
-                } else {
-                    Write-Verbose "AirNow AQI data retrieved but display is suppressed by AQI rules"
+    }
+
+    # --- COLLECT AQI DATA (NON-FATAL) ---
+    $aqiData = @{
+        ShowAqi = $false
+        CategoryName = $null
+        CategoryNumber = $null
+        O3AQI = $null
+        O3CategoryNumber = $null
+        PM25AQI = $null
+        PM25CategoryNumber = $null
+    }
+    if ($aqiJob) {
+        $aqiRes = Resolve-ApiTaskResult -TaskHandle $aqiJob
+        if ($aqiRes -and $aqiRes.Succeeded) {
+            if (-not [string]::IsNullOrWhiteSpace($aqiRes.Body)) {
+                try {
+                    $airNowData = $aqiRes.Body | ConvertFrom-Json
+                    $aqiData = Get-AirNowAqiData -AirNowData $airNowData
+                    if ($aqiData.ShowAqi) {
+                        Write-Verbose "AirNow AQI display enabled (highest category $($aqiData.CategoryNumber))"
+                    } else {
+                        Write-Verbose "AirNow AQI data retrieved but display is suppressed by AQI rules"
+                    }
+                } catch {
+                    Write-Verbose "Failed to parse AirNow AQI data: $($_.Exception.Message)"
                 }
-            } catch {
-                Write-Verbose "Failed to parse AirNow AQI data: $($_.Exception.Message)"
+            } else {
+                Write-Verbose "AirNow AQI API returned empty payload; AQI line suppressed"
             }
         } else {
-            Write-Verbose "AirNow AQI API returned empty payload; AQI line suppressed"
+            Write-Verbose "AirNow AQI API failed - continuing without AQI output ($($aqiRes.ErrorMessage))"
         }
-    } else {
-        Write-Verbose "AirNow AQI API failed - continuing without AQI output"
     }
-    Remove-Job -Job $aqiJob -Force -ErrorAction SilentlyContinue
+    $script:aqiData = $aqiData
+} finally {
+    Close-ApiTasks -Tasks $jobsToWaitFor
 }
-$script:aqiData = $aqiData
 
 # Preload observations data after initial load (for better UX when switching to Observations mode)
-# Store points data and headers for later use
 $script:observationsData = $null
 $script:observationsDataLoading = $false
 $script:observationsPreloadAttempted = $false
@@ -7848,18 +7894,22 @@ $script:pointsDataForObservations = $pointsData
 $script:headersForObservations = $headers
 $script:timeZoneForObservations = $timeZone
 
-# Collect initial NOAA stations job (started earlier in parallel) to avoid job leak and use for Location Info
-$noaaJobResult = Wait-Job -Job $noaaStationsJob -Timeout 15
-if ($noaaJobResult) {
-    $script:noaaStationsData = $noaaStationsJob | Receive-Job
-    Remove-Job -Job $noaaStationsJob -Force
-    if ($script:noaaStationsData -and $script:noaaStationsData.Success) {
-        Write-Verbose "NOAA stations data loaded from initial fetch"
+# Collect initial NOAA stations task (started earlier in parallel)
+if ($null -ne $noaaStationsTask) {
+    try {
+        $noaaDone = Wait-ApiTasks -Tasks @($noaaStationsTask) -TimeoutSec 15
+        if ($noaaDone) {
+            $script:noaaStationsData = Convert-NoaaStationsTaskToData -TaskHandle $noaaStationsTask -Lat ([double]$lat) -Lon ([double]$lon)
+            if ($script:noaaStationsData -and $script:noaaStationsData.Success) {
+                Write-Verbose "NOAA stations data loaded from initial fetch"
+            }
+            Clear-LargeTransientMemory -ForceCollect
+        } else {
+            Write-Verbose "NOAA stations initial task timed out; will fetch on demand if needed"
+        }
+    } finally {
+        Close-ApiTasks -Tasks @($noaaStationsTask)
     }
-    Clear-LargeTransientMemory -ForceCollect
-} else {
-    Remove-Job -Job $noaaStationsJob -Force
-    Write-Verbose "NOAA stations initial job timed out or failed; will fetch on demand if needed"
 }
 
 if ($Observations.IsPresent) {
@@ -10767,9 +10817,9 @@ function Get-NifcErrorObjectFromResponse {
     param([object]$ApiData)
     if ($null -eq $ApiData) { return $null }
     $names = @($ApiData.PSObject.Properties.Name)
-    if ($names -contains 'error' -and $ApiData.error) { return $ApiData.error }
+    if ($names -ccontains 'error' -and $ApiData.error) { return $ApiData.error }
     # Start-ApiJob HTTP failure shape: { Error = $true; Message; StatusCode; ... }
-    if ($names -contains 'Error' -and $ApiData.Error) { return $ApiData }
+    if ($names -ccontains 'Error' -and $ApiData.Error) { return $ApiData }
     return $null
 }
 
@@ -10957,15 +11007,11 @@ function Receive-WildFireJobData {
     )
     if (-not $Job) { return $null }
     try {
-        if ($Job.State -ne 'Completed') {
-            Write-Verbose "$Label wildfire job did not complete (state=$($Job.State)) - not overwriting prior list"
-            return $null
-        }
-        $jobErrors = @()
-        $json = $Job | Receive-Job -ErrorVariable jobErrors -ErrorAction SilentlyContinue
-        if ($jobErrors -and $jobErrors.Count -gt 0) {
-            $errMsg = ($jobErrors | ForEach-Object { $_.Exception.Message } | Select-Object -Unique) -join '; '
-            Write-Verbose "$Label wildfire non-blocking failure details: $errMsg"
+        $res = Resolve-ApiTaskResult -TaskHandle $Job
+        if (-not $res) { return $null }
+        $json = if ($res.Succeeded) { $res.Body } elseif ($res.ErrorJson) { $res.ErrorJson } else { $null }
+        if (-not $res.Succeeded) {
+            Write-Verbose "$Label wildfire request did not succeed ($($res.ErrorMessage)) - checking for rate limit"
         }
         if ([string]::IsNullOrWhiteSpace($json)) { return $null }
         $data = $json | ConvertFrom-Json
@@ -10979,14 +11025,15 @@ function Receive-WildFireJobData {
             }
             return $null
         }
+        if (-not $res.Succeeded) { return $null }
         $featureCount = if ($data.features) { @($data.features).Count } else { 0 }
-        Write-Verbose "Wildfire: $Label job completed with $featureCount raw feature(s)"
+        Write-Verbose "Wildfire: $Label task completed with $featureCount raw feature(s)"
         return $data
     } catch {
         Write-Verbose "Failed to parse $Label wildfire data: $($_.Exception.Message)"
         return $null
     } finally {
-        Remove-Job -Job $Job -Force -ErrorAction SilentlyContinue
+        Close-ApiTasks -Tasks @($Job)
     }
 }
 
@@ -12334,17 +12381,19 @@ function Show-LocationInfo {
                     $preFetchedStations = $script:noaaStationsData.Stations
                     Write-Verbose "Using pre-fetched NOAA stations data"
                 } else {
-                    # If job is still running, wait briefly for it
-                    if ($script:noaaStationsJob -and $script:noaaStationsJob.State -ne 'Completed' -and $script:noaaStationsJob.State -ne 'Failed') {
-                        Write-Verbose "Waiting for NOAA stations job to complete..."
-                        $jobResult = Wait-Job -Job $script:noaaStationsJob -Timeout 5
-                        if ($jobResult) {
-                            $script:noaaStationsData = $script:noaaStationsJob | Receive-Job
-                            Remove-Job -Job $script:noaaStationsJob
-                            $script:noaaStationsJob = $null
-                            if ($script:noaaStationsData -and $script:noaaStationsData.Success) {
-                                $preFetchedStations = $script:noaaStationsData.Stations
-                                Write-Verbose "NOAA stations data fetched after brief wait"
+                    if ($script:noaaStationsTask) {
+                        Write-Verbose "Waiting for NOAA stations task to complete..."
+                        $noaaDone = Wait-ApiTasks -Tasks @($script:noaaStationsTask) -TimeoutSec 5
+                        if ($noaaDone) {
+                            try {
+                                $script:noaaStationsData = Convert-NoaaStationsTaskToData -TaskHandle $script:noaaStationsTask -Lat ([double]$Lat) -Lon ([double]$Lon)
+                                if ($script:noaaStationsData -and $script:noaaStationsData.Success) {
+                                    $preFetchedStations = $script:noaaStationsData.Stations
+                                    Write-Verbose "NOAA stations data fetched after brief wait"
+                                }
+                            } finally {
+                                Close-ApiTasks -Tasks @($script:noaaStationsTask)
+                                $script:noaaStationsTask = $null
                             }
                         }
                     }
@@ -12395,169 +12444,9 @@ function Show-LocationInfo {
                 Write-Host ""
             }
             
-            # Fetch and display tide predictions (can be done in parallel with other operations)
+            # Fetch and display tide predictions directly via shared HttpClient (no Start-Job/remoting)
             try {
-                # Log the API call that will be made (before starting the job, since job verbose output isn't captured)
-                $now = Get-Date
-                $beginDate = $now.AddDays(-1).ToString("yyyyMMdd")
-                $endDate = $now.AddDays(1).ToString("yyyyMMdd")
-                $rangeApiUrl = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&datum=mllw&station=$($noaaStation.stationId)&begin_date=$beginDate&end_date=$endDate&interval=hilo&format=json&units=english&time_zone=lst_ldt"
-                Write-Verbose "NOAA Tide API call: GET $rangeApiUrl"
-                Write-Verbose "NOAA Tide API: Fetching predictions for date range (yesterday through tomorrow) in a single call"
-                
-                # Start tide predictions fetch asynchronously if we have time
-                $tidePredictionsJob = Start-Job -ScriptBlock {
-                    param($stationId, $timeZone)
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    
-                    function Get-NoaaTidePredictionsForDateRange {
-                        param([string]$StationId, [string]$BeginDate, [string]$EndDate)
-                        try {
-                            # Use begin_date and end_date to get a date range (yesterday through tomorrow)
-                            $apiUrl = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&datum=mllw&station=$StationId&begin_date=$BeginDate&end_date=$EndDate&interval=hilo&format=json&units=english&time_zone=lst_ldt"
-                            Write-Verbose "NOAA Tide API call: GET $apiUrl"
-                            $response = Invoke-RestMethod -Uri $apiUrl -Method Get -ErrorAction Stop -TimeoutSec 10
-                            if ($response.predictions) {
-                                $predictionsCount = $response.predictions.Count
-                                Write-Verbose "NOAA Tide Predictions API response received successfully: $predictionsCount predictions for date range $BeginDate to $EndDate"
-                                return $response.predictions
-                            }
-                            Write-Verbose "NOAA Tide Predictions API response received: 0 predictions for date range $BeginDate to $EndDate"
-                            return $null
-                        } catch {
-                            Write-Verbose "NOAA Tide Predictions API call failed for date range ${BeginDate} to ${EndDate}: $($_.Exception.Message)"
-                            return $null
-                        }
-                    }
-                    
-                    try {
-                        $verboseMessages = @()
-                        $now = Get-Date
-                        $verboseMessages += "Current time (reference): $($now.ToString('yyyy-MM-dd HH:mm:ss'))"
-                        $verboseMessages += ""
-                        
-                        # Make a single API call for yesterday through tomorrow (3-day range)
-                        $yesterdayDate = $now.AddDays(-1)
-                        $tomorrowDate = $now.AddDays(1)
-                        $beginDate = $yesterdayDate.ToString("yyyyMMdd")
-                        $endDate = $tomorrowDate.ToString("yyyyMMdd")
-                        
-                        $verboseMessages += "Fetching tide predictions for date range: $beginDate to $endDate (yesterday through tomorrow)"
-                        $allPredictions = Get-NoaaTidePredictionsForDateRange -StationId $stationId -BeginDate $beginDate -EndDate $endDate
-                        
-                        if (-not $allPredictions -or $allPredictions.Count -eq 0) {
-                            return @{ Success = $false; Error = "No predictions returned from API" }
-                        }
-                        
-                        $totalPredictions = $allPredictions.Count
-                        $apiCalls = @("range: $beginDate to $endDate")
-                        $verboseMessages += ""
-                        
-                        $verboseMessages += "All predictions ($($allPredictions.Count) tides) from date range:"
-                        foreach ($pred in $allPredictions) {
-                            $predTime = if ($pred.t -match "\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}") {
-                                [DateTime]::ParseExact($pred.t, "yyyy-MM-dd HH:mm", $null)
-                            } else { $null }
-                            $timeStr = if ($predTime) { $predTime.ToString("yyyy-MM-dd HH:mm") } else { $pred.t }
-                            $isFuture = if ($predTime) { ($predTime -gt $now) } else { $false }
-                            $futureStr = if ($isFuture) { " [FUTURE]" } else { " [PAST]" }
-                            # Add each tide prediction as a separate array element
-                            $verboseMessages += "  $timeStr : $($pred.type) $($pred.v)ft$futureStr"
-                        }
-                        
-                        $verboseMessages += ""
-                        
-                        # Process all predictions to find last and next tide
-                        $lastTide = $null
-                        $nextTide = $null
-                        
-                        foreach ($prediction in $allPredictions) {
-                            $timeStr = $prediction.t
-                            if ($timeStr -match "\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}") {
-                                $tideTime = [DateTime]::ParseExact($timeStr, "yyyy-MM-dd HH:mm", $null)
-                                $height = [double]$prediction.v
-                                $type = $prediction.type
-                                $tideInfo = @{ Time = $tideTime; Height = $height; Type = $type }
-                                
-                                # Find last tide (most recent past tide)
-                                if ($tideTime -le $now) {
-                                    if ($null -eq $lastTide -or $tideTime -gt $lastTide.Time) {
-                                        $lastTide = $tideInfo
-                                    }
-                                }
-                                
-                                # Find next tide (earliest future tide)
-                                if ($tideTime -gt $now) {
-                                    if ($null -eq $nextTide -or $tideTime -lt $nextTide.Time) {
-                                        $nextTide = $tideInfo
-                                    }
-                                }
-                            }
-                        }
-                        
-                        $tideData = @{ LastTide = $lastTide; NextTide = $nextTide }
-                        $verboseMessages += "Summary:"
-                        if ($lastTide) {
-                            $verboseMessages += "  Found last tide: $($lastTide.Time.ToString('yyyy-MM-dd HH:mm')) $($lastTide.Type) $($lastTide.Height)ft"
-                        } else {
-                            $verboseMessages += "  No last tide found"
-                        }
-                        
-                        if ($nextTide) {
-                            $verboseMessages += "  Found next tide: $($nextTide.Time.ToString('yyyy-MM-dd HH:mm')) $($nextTide.Type) $($nextTide.Height)ft"
-                        } else {
-                            $verboseMessages += "  No next tide found"
-                        }
-                        
-                        # Verbose messages are already built above during processing
-                        
-                        return @{ Success = $true; TideData = $tideData; TotalPredictions = $totalPredictions; ApiCalls = $apiCalls; VerboseMessages = $verboseMessages }
-                    } catch {
-                        return @{ Success = $false; Error = $_.Exception.Message }
-                    }
-                } -ArgumentList $noaaStation.stationId, $timeZone
-                
-                # Process tide predictions (wait briefly if needed)
-                $tideData = $null
-                $jobResult = Wait-Job -Job $tidePredictionsJob -Timeout 5
-                if ($jobResult) {
-                    $tideJobData = $tidePredictionsJob | Receive-Job
-                    Remove-Job -Job $tidePredictionsJob
-                    if ($tideJobData.Success -and $tideJobData.TideData) {
-                        # Log successful response with details from job
-                        $predictionCount = if ($tideJobData.TotalPredictions) { $tideJobData.TotalPredictions } else { "unknown" }
-                        $datesCalled = if ($tideJobData.ApiCalls) { ($tideJobData.ApiCalls -join ", ") } else { "today" }
-                        Write-Verbose "NOAA Tide Predictions API response received successfully: $predictionCount predictions retrieved (dates: $datesCalled) for station $($noaaStation.stationId)"
-                        
-                        # Output verbose messages from the job - each on its own line
-                        if ($tideJobData.VerboseMessages -and $tideJobData.VerboseMessages.Count -gt 0) {
-                            # Ensure we have an array and output each message separately
-                            $messages = if ($tideJobData.VerboseMessages -is [array]) {
-                                $tideJobData.VerboseMessages
-                            } else {
-                                @($tideJobData.VerboseMessages)
-                            }
-                            
-                            foreach ($msg in $messages) {
-                                $msgStr = if ($null -eq $msg) { "" } else { $msg.ToString().Trim() }
-                                if ([string]::IsNullOrWhiteSpace($msgStr)) {
-                                    # Output blank line for spacing
-                                    Write-Verbose ""
-                                } else {
-                                    # Output each message separately to ensure line breaks
-                                    Write-Verbose $msgStr
-                                }
-                            }
-                        }
-                        
-                        $tideData = $tideJobData.TideData
-                    }
-                } else {
-                    # Job still running, process synchronously as fallback
-                    Write-Verbose "Tide predictions job taking longer, processing synchronously"
-                    Remove-Job -Job $tidePredictionsJob -Force
-                    $tideData = Get-NoaaTidePredictions -StationId $noaaStation.stationId -TimeZone $timeZone
-                }
+                $tideData = Get-NoaaTidePredictions -StationId $noaaStation.stationId -TimeZone $timeZone
                 
                 if ($tideData) {
                     Write-GfHost "Tides: " -ForegroundColor $DefaultColor -NoNewline
@@ -13585,239 +13474,135 @@ if ($isInteractiveEnvironment -and -not $NoInteractive.IsPresent) {
     try {
     while ($true) {
         try {
-            # Remove any orphaned completed/failed jobs to prevent memory growth over long runs
-            Get-Job -ErrorAction SilentlyContinue | Where-Object {
-                ($_.State -eq 'Completed' -or $_.State -eq 'Failed') -and
-                $_ -ne $script:observationsPreloadJob -and $_ -ne $script:noaaStationsJob
-            } | Remove-Job -Force -ErrorAction SilentlyContinue
-
-            # Preload observations data in background if not already loaded (non-blocking)
-            # Only attempt preload once to avoid infinite loops
-            if ($null -eq $script:observationsData -and -not $script:observationsDataLoading -and -not $Observations.IsPresent -and $null -eq $script:observationsPreloadJob -and -not $script:observationsPreloadAttempted) {
-                Write-Verbose "Preloading observations data in background for Observations mode"
-                $script:observationsDataLoading = $true
-                $script:observationsPreloadAttempted = $true
-                $script:observationsPreloadJob = Start-Job -ScriptBlock {
-                    param($pointsDataJson, $headersJson)
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    $errorInfo = @{}
-                    try {
-                        # Parse input data
+            # Preload observations data in background via in-process runspace (no Start-Job/remoting)
+            if ($null -eq $script:observationsData -and -not $script:observationsDataLoading -and -not $Observations.IsPresent -and $null -eq $script:observationsPreloadTask -and -not $script:observationsPreloadAttempted) {
+                if ($null -ne $script:pointsDataForObservations -and $script:pointsDataForObservations.properties.observationStations) {
+                    Write-Verbose "Preloading observations data in background for Observations mode"
+                    $script:observationsDataLoading = $true
+                    $script:observationsPreloadAttempted = $true
+                    $psPreload = [powershell]::Create()
+                    [void]$psPreload.AddScript({
+                        param($pointsDataJson, $headersJson)
+                        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                        $errorInfo = @{}
                         try {
-                            $pointsData = $pointsDataJson | ConvertFrom-Json
-                            $headersObj = $headersJson | ConvertFrom-Json
-                            # Convert headers PSCustomObject back to hashtable (JSON deserialization creates PSCustomObject)
-                            $headers = @{}
-                            $headersObj.PSObject.Properties | ForEach-Object {
-                                $headers[$_.Name] = $_.Value
-                            }
-                            $errorInfo["Step"] = "ParseInput"
-                            $errorInfo["Success"] = $true
-                        } catch {
-                            $errorInfo["Step"] = "ParseInput"
-                            $errorInfo["Error"] = $_.Exception.Message
-                            $errorInfo["Success"] = $false
-                            return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
-                        }
-                        
-                        # Get observation stations URL
-                        $observationStationsUrl = $pointsData.properties.observationStations
-                        if (-not $observationStationsUrl) {
-                            $errorInfo["Step"] = "GetStationsUrl"
-                            $errorInfo["Error"] = "No observation stations URL found in points data"
-                            $errorInfo["Success"] = $false
-                            return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
-                        }
-                        $errorInfo["StationsUrl"] = $observationStationsUrl
-                        
-                        # Fetch observation stations
-                        try {
-                            $stationsResponse = Invoke-RestMethod -Uri $observationStationsUrl -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 30
-                            $errorInfo["Step"] = "FetchStations"
-                            $errorInfo["Success"] = $true
-                            $errorInfo["StationsCount"] = if ($stationsResponse.features) { $stationsResponse.features.Count } else { 0 }
-                        } catch {
-                            $errorInfo["Step"] = "FetchStations"
-                            $errorInfo["Error"] = $_.Exception.Message
-                            $errorInfo["StatusCode"] = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $null }
-                            $errorInfo["Success"] = $false
-                            return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
-                        }
-                        
-                        if (-not $stationsResponse.features -or $stationsResponse.features.Count -eq 0) {
-                            $errorInfo["Step"] = "ValidateStations"
-                            $errorInfo["Error"] = "No observation stations found in response"
-                            $errorInfo["Success"] = $false
-                            return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
-                        }
-                        
-                        $stationId = $stationsResponse.features[0].properties.stationIdentifier
-                        $errorInfo["StationId"] = $stationId
-                        
-                        # Calculate time range
-                        $endTime = Get-Date
-                        $startTime = $endTime.AddDays(-7)
-                        $startTimeStr = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-                        $endTimeStr = $endTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-                        $errorInfo["StartTime"] = $startTimeStr
-                        $errorInfo["EndTime"] = $endTimeStr
-                        
-                        # Fetch observations with pagination support
-                        $observationsUrl = "https://api.weather.gov/stations/$stationId/observations?start=$startTimeStr&end=$endTimeStr"
-                        $errorInfo["ObservationsUrl"] = $observationsUrl
-                        
-                        try {
-                            # Collect all observations from all pages
-                            $allFeatures = @()
-                            $currentUrl = $observationsUrl
-                            $pageCount = 0
-                            $maxPages = 50  # Safety limit to prevent infinite loops
-                            
-                            while ($currentUrl -and $pageCount -lt $maxPages) {
-                                $pageCount++
-                                
-                                $observationsResponse = Invoke-RestMethod -Uri $currentUrl -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 30
-                                
-                                # Add features from this page to our collection
-                                if ($observationsResponse.features) {
-                                    $allFeatures += $observationsResponse.features
+                            try {
+                                $pointsData = $pointsDataJson | ConvertFrom-Json
+                                $headersObj = $headersJson | ConvertFrom-Json
+                                $headers = @{}
+                                $headersObj.PSObject.Properties | ForEach-Object {
+                                    $headers[$_.Name] = $_.Value
                                 }
-                                
-                                # Check for next page
-                                $currentUrl = $null
-                                if ($observationsResponse.pagination -and $observationsResponse.pagination.next) {
-                                    $currentUrl = $observationsResponse.pagination.next
-                                }
-                            }
-                            
-                            if ($allFeatures.Count -eq 0) {
-                                $errorInfo["Step"] = "FetchObservations"
-                                $errorInfo["Error"] = "No observations collected from any page"
+                                $errorInfo["Step"] = "ParseInput"
+                                $errorInfo["Success"] = $true
+                            } catch {
+                                $errorInfo["Step"] = "ParseInput"
+                                $errorInfo["Error"] = $_.Exception.Message
                                 $errorInfo["Success"] = $false
                                 return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
                             }
-                            
-                            # Create a combined observations data object
-                            $combinedObservationsData = @{
-                                type = "FeatureCollection"
-                                features = $allFeatures
+
+                            $observationStationsUrl = $pointsData.properties.observationStations
+                            if (-not $observationStationsUrl) {
+                                $errorInfo["Step"] = "GetStationsUrl"
+                                $errorInfo["Error"] = "No observation stations URL found in points data"
+                                $errorInfo["Success"] = $false
+                                return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
                             }
-                            
-                            $errorInfo["Step"] = "FetchObservations"
-                            $errorInfo["Success"] = $true
-                            $errorInfo["ObservationsCount"] = $allFeatures.Count
-                            $errorInfo["PagesFetched"] = $pageCount
-                            
-                            # Return success with data
-                            return (@{ Error = $false; Data = ($combinedObservationsData | ConvertTo-Json -Depth 10); ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                            $errorInfo["StationsUrl"] = $observationStationsUrl
+
+                            try {
+                                $stationsResponse = Invoke-RestMethod -Uri $observationStationsUrl -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 30
+                                $errorInfo["Step"] = "FetchStations"
+                                $errorInfo["Success"] = $true
+                                $errorInfo["StationsCount"] = if ($stationsResponse.features) { $stationsResponse.features.Count } else { 0 }
+                            } catch {
+                                $errorInfo["Step"] = "FetchStations"
+                                $errorInfo["Error"] = $_.Exception.Message
+                                $errorInfo["StatusCode"] = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $null }
+                                $errorInfo["Success"] = $false
+                                return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                            }
+
+                            if (-not $stationsResponse.features -or $stationsResponse.features.Count -eq 0) {
+                                $errorInfo["Step"] = "ValidateStations"
+                                $errorInfo["Error"] = "No observation stations found in response"
+                                $errorInfo["Success"] = $false
+                                return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                            }
+
+                            $stationId = $stationsResponse.features[0].properties.stationIdentifier
+                            $errorInfo["StationId"] = $stationId
+
+                            $endTime = Get-Date
+                            $startTime = $endTime.AddDays(-7)
+                            $startTimeStr = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                            $endTimeStr = $endTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+                            $errorInfo["StartTime"] = $startTimeStr
+                            $errorInfo["EndTime"] = $endTimeStr
+
+                            $observationsUrl = "https://api.weather.gov/stations/$stationId/observations?start=$startTimeStr&end=$endTimeStr"
+                            $errorInfo["ObservationsUrl"] = $observationsUrl
+
+                            try {
+                                $allFeatures = @()
+                                $currentUrl = $observationsUrl
+                                $pageCount = 0
+                                $maxPages = 50
+                                while ($currentUrl -and $pageCount -lt $maxPages) {
+                                    $pageCount++
+                                    $observationsResponse = Invoke-RestMethod -Uri $currentUrl -Method Get -Headers $headers -ErrorAction Stop -TimeoutSec 30
+                                    if ($observationsResponse.features) {
+                                        $allFeatures += $observationsResponse.features
+                                    }
+                                    $currentUrl = $null
+                                    if ($observationsResponse.pagination -and $observationsResponse.pagination.next) {
+                                        $currentUrl = $observationsResponse.pagination.next
+                                    }
+                                }
+
+                                if ($allFeatures.Count -eq 0) {
+                                    $errorInfo["Step"] = "FetchObservations"
+                                    $errorInfo["Error"] = "No observations collected from any page"
+                                    $errorInfo["Success"] = $false
+                                    return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                                }
+
+                                $combinedObservationsData = @{
+                                    type = "FeatureCollection"
+                                    features = $allFeatures
+                                }
+                                $errorInfo["Step"] = "FetchObservations"
+                                $errorInfo["Success"] = $true
+                                $errorInfo["ObservationsCount"] = $allFeatures.Count
+                                $errorInfo["PagesFetched"] = $pageCount
+                                return (@{ Error = $false; Data = ($combinedObservationsData | ConvertTo-Json -Depth 10); ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                            } catch {
+                                $errorInfo["Step"] = "FetchObservations"
+                                $errorInfo["Error"] = $_.Exception.Message
+                                $errorInfo["StatusCode"] = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $null }
+                                $errorInfo["Success"] = $false
+                                return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                            }
                         } catch {
-                            $errorInfo["Step"] = "FetchObservations"
+                            $errorInfo["Step"] = "Unexpected"
                             $errorInfo["Error"] = $_.Exception.Message
-                            $errorInfo["StatusCode"] = if ($_.Exception.Response) { $_.Exception.Response.StatusCode } else { $null }
+                            $errorInfo["ExceptionType"] = $_.Exception.GetType().FullName
                             $errorInfo["Success"] = $false
                             return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
                         }
-                    } catch {
-                        $errorInfo["Step"] = "Unexpected"
-                        $errorInfo["Error"] = $_.Exception.Message
-                        $errorInfo["ExceptionType"] = $_.Exception.GetType().FullName
-                        $errorInfo["Success"] = $false
-                        return (@{ Error = $true; ErrorInfo = $errorInfo } | ConvertTo-Json -Compress)
+                    }).AddArgument(($script:pointsDataForObservations | ConvertTo-Json -Depth 10)).AddArgument(($script:headersForObservations | ConvertTo-Json))
+                    $script:observationsPreloadTask = [pscustomobject]@{
+                        PowerShell  = $psPreload
+                        AsyncResult = $psPreload.BeginInvoke()
                     }
-                } -ArgumentList ($script:pointsDataForObservations | ConvertTo-Json -Depth 10), ($script:headersForObservations | ConvertTo-Json)
-            }
-            
-            # Check if preload job completed
-            if ($null -ne $script:observationsPreloadJob) {
-                if ($script:observationsPreloadJob.State -eq 'Completed') {
-                    $preloadResult = $script:observationsPreloadJob | Receive-Job
-                    Remove-Job -Job $script:observationsPreloadJob
-                    $script:observationsPreloadJob = $null
-                    $script:observationsDataLoading = $false
-                    
-                    if ($null -ne $preloadResult -and -not [string]::IsNullOrWhiteSpace($preloadResult)) {
-                        try {
-                            $preloadJson = $preloadResult | ConvertFrom-Json
-                            
-                            # Check if job returned an error
-                            if ($preloadJson.Error) {
-                                $errorInfo = $preloadJson.ErrorInfo
-                                Write-Verbose "Observations preload job failed at step: $($errorInfo.Step)"
-                                Write-Verbose "Preload error: $($errorInfo.Error)"
-                                if ($errorInfo.StatusCode) {
-                                    Write-Verbose "Preload HTTP status: $($errorInfo.StatusCode)"
-                                }
-                                if ($errorInfo.StationsUrl) {
-                                    Write-Verbose "Preload stations URL: $($errorInfo.StationsUrl)"
-                                }
-                                if ($errorInfo.ObservationsUrl) {
-                                    Write-Verbose "Preload observations URL: $($errorInfo.ObservationsUrl)"
-                                }
-                                if ($errorInfo.StationId) {
-                                    Write-Verbose "Preload station ID: $($errorInfo.StationId)"
-                                }
-                                if ($errorInfo.StationsCount) {
-                                    Write-Verbose "Preload stations found: $($errorInfo.StationsCount)"
-                                }
-                                if ($errorInfo.ExceptionType) {
-                                    Write-Verbose "Preload exception type: $($errorInfo.ExceptionType)"
-                                }
-                                # Set empty array to prevent retry
-                                $script:observationsData = @()
-                                    } else {
-                                        # Success - process the data
-                                        if ($preloadJson.Data) {
-                                            $observationsData = $preloadJson.Data | ConvertFrom-Json
-                                            $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $script:timeZoneForObservations
-                                            $observationsData = $null
-                                            $preloadJson = $null
-                                            $preloadResult = $null
-                                            Clear-LargeTransientMemory -ForceCollect
-                                    if ($null -ne $script:observationsData) {
-                                        $script:observationsLastFetchTime = Get-Date
-                                        Write-Verbose "Observations data preloaded and processed successfully: $($script:observationsData.Count) days"
-                                        if ($preloadJson.ErrorInfo) {
-                                            $errorInfo = $preloadJson.ErrorInfo
-                                            Write-Verbose "Preload used station: $($errorInfo.StationId)"
-                                            Write-Verbose "Preload observations count: $($errorInfo.ObservationsCount)"
-                                        }
-                                    } else {
-                                        Write-Verbose "Observations preload data processing returned null"
-                                    }
-                                } else {
-                                    Write-Verbose "Observations preload job returned success but no data field"
-                                    $script:observationsData = @()
-                                }
-                            }
-                        } catch {
-                            Write-Verbose "Failed to parse preload job result: $($_.Exception.Message)"
-                            Write-Verbose "Preload result was: $($preloadResult.Substring(0, [Math]::Min(200, $preloadResult.Length)))"
-                            $script:observationsData = @()
-                        }
-                    } else {
-                        Write-Verbose "Observations preload job returned null or empty result - will not retry"
-                        $script:observationsData = @()
-                    }
-                } elseif ($script:observationsPreloadJob.State -eq 'Failed') {
-                    $jobError = $null
-                    try {
-                        $jobError = $script:observationsPreloadJob | Receive-Job -ErrorVariable jobErrors 2>&1
-                    } catch {
-                        $jobError = $_.Exception.Message
-                    }
-                    Write-Verbose "Observations preload job failed with state: $($script:observationsPreloadJob.State)"
-                    if ($jobError) {
-                        Write-Verbose "Preload job error output: $jobError"
-                    }
-                    Remove-Job -Job $script:observationsPreloadJob -Force
-                    $script:observationsPreloadJob = $null
-                    $script:observationsDataLoading = $false
-                    $script:observationsData = @()
-                } elseif ($script:observationsPreloadJob.State -eq 'Running') {
-                    # Job still running - no action needed (don't spam verbose messages)
                 } else {
-                    Write-Verbose "Observations preload job in unexpected state: $($script:observationsPreloadJob.State)"
+                    $script:observationsPreloadAttempted = $true
                 }
+            }
+
+            if ($null -ne $script:observationsPreloadTask -and $script:observationsPreloadTask.AsyncResult -and $script:observationsPreloadTask.AsyncResult.IsCompleted) {
+                Complete-ObservationsPreloadTask
             }
             
             # Check if data is stale and refresh if needed (only if auto-update is enabled and interactive mode is supported)
@@ -14300,58 +14085,17 @@ if ($isInteractiveEnvironment -and -not $NoInteractive.IsPresent) {
                     $script:terseAlertShowingAlerts = $false
                     $isDailyMode = $false
                     $isObservationsMode = $true
-                    # Check if preload job is still running
-                    if ($null -ne $script:observationsPreloadJob) {
-                        if ($script:observationsPreloadJob.State -eq 'Running') {
+                    if ($null -ne $script:observationsPreloadTask) {
+                        if ($script:observationsPreloadTask.AsyncResult -and -not $script:observationsPreloadTask.AsyncResult.IsCompleted) {
                             Write-Host "Loading historical data..." -ForegroundColor Yellow
-                            Wait-Job -Job $script:observationsPreloadJob | Out-Null
+                            try { [void]$script:observationsPreloadTask.AsyncResult.AsyncWaitHandle.WaitOne(60000) } catch {}
                         }
-                        if ($script:observationsPreloadJob.State -eq 'Completed') {
-                            $preloadResult = $script:observationsPreloadJob | Receive-Job
-                            Remove-Job -Job $script:observationsPreloadJob
-                            $script:observationsPreloadJob = $null
-                            $script:observationsDataLoading = $false
-                            if ($null -ne $preloadResult -and -not [string]::IsNullOrWhiteSpace($preloadResult)) {
-                                try {
-                                    $preloadJson = $preloadResult | ConvertFrom-Json
-                                    
-                                    # Check if job returned an error
-                                    if ($preloadJson.Error) {
-                                        $errorInfo = $preloadJson.ErrorInfo
-                                        Write-Verbose "Observations preload job failed at step: $($errorInfo.Step)"
-                                        Write-Verbose "Preload error: $($errorInfo.Error)"
-                                        $script:observationsData = @()
-                                    } else {
-                                        # Success - process the data
-                                        if ($preloadJson.Data) {
-                                            $observationsData = $preloadJson.Data | ConvertFrom-Json
-                                            $script:observationsData = Convert-ObservationsData -ObservationsData $observationsData -TimeZone $script:timeZoneForObservations
-                                            if ($null -ne $script:observationsData) {
-                                                Write-Verbose "Observations data preloaded and processed successfully: $($script:observationsData.Count) days"
-                                            } else {
-                                                Write-Verbose "Observations preload data processing returned null"
-                                                $script:observationsData = @()
-                                            }
-                                        } else {
-                                            Write-Verbose "Observations preload job returned success but no data field"
-                                            $script:observationsData = @()
-                                        }
-                                    }
-                                } catch {
-                                    Write-Verbose "Failed to parse preload job result: $($_.Exception.Message)"
-                                    Write-Verbose "Preload result was: $($preloadResult.Substring(0, [Math]::Min(200, $preloadResult.Length)))"
-                                    $script:observationsData = @()
-                                }
-                            } else {
-                                Write-Verbose "Observations preload job returned null or empty result"
-                                $script:observationsData = @()
-                            }
-                        } elseif ($script:observationsPreloadJob.State -eq 'Failed') {
-                            Remove-Job -Job $script:observationsPreloadJob -Force
-                            $script:observationsPreloadJob = $null
+                        if ($script:observationsPreloadTask.AsyncResult -and $script:observationsPreloadTask.AsyncResult.IsCompleted) {
+                            Complete-ObservationsPreloadTask
+                        } else {
+                            Close-ObservationsPreloadTask
                             $script:observationsDataLoading = $false
                         }
-                        # Clear screen after preload completes to remove "Waiting for preloaded data..." message
                         Clear-HostWithDelay
                     }
                     # Fetch observations if not already fetched (check for null or empty array)
@@ -14523,22 +14267,17 @@ if ($isInteractiveEnvironment -and -not $NoInteractive.IsPresent) {
             [System.Console]::TreatControlCAsInput = $previousTreatControlCAsInput
         } catch {
         }
-        # Soft-stop known background jobs so Ctrl+C / Enter exit does not leave orphans
-        foreach ($bgJob in @($script:observationsPreloadJob, $script:noaaStationsJob)) {
-            if ($null -eq $bgJob) { continue }
-            try {
-                if ($bgJob.State -eq 'Running') {
-                    Stop-Job -Job $bgJob -ErrorAction SilentlyContinue
-                }
-                Remove-Job -Job $bgJob -Force -ErrorAction SilentlyContinue
-            } catch {
-            }
+        # Deterministically stop & dispose in-process background tasks and shared HttpClient on exit
+        Close-ObservationsPreloadTask
+        if ($null -ne $script:noaaStationsTask) {
+            Close-ApiTasks -Tasks @($script:noaaStationsTask)
+            $script:noaaStationsTask = $null
         }
-        $script:observationsPreloadJob = $null
-        $script:noaaStationsJob = $null
+        Dispose-GfHttpClient
         Unregister-GfSession
     }
 }
 
+Dispose-GfHttpClient
 Unregister-GfSession
 Invoke-GfAdvancedRestartIfRequested
