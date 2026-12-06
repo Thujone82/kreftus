@@ -454,7 +454,7 @@
     $("set-storage-dir").textContent = state.storageDir || "";
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.0"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.1"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);
@@ -775,8 +775,10 @@
 
       const latestSha = res.latestCommit ? res.latestCommit.slice(0, 7) : "";
       const latestDt = fmtShortDate(res.latestDate);
-      if (latestSha) {
-        $("upd-latest-info").textContent = latestDt ? `${latestSha} · ${latestDt}` : latestSha;
+      const latestVer = res.latestVersion ? `v${String(res.latestVersion).replace(/^v/i, "")}` : "";
+      const latestPrimary = latestVer || latestSha;
+      if (latestPrimary) {
+        $("upd-latest-info").textContent = latestDt ? `${latestPrimary} · ${latestDt}` : latestPrimary;
       }
 
       pill.className = `update-pill ${res.status || "error"}`;
@@ -791,7 +793,15 @@
       } else if (res.status === "update_available") {
         pill.textContent = "Update available";
         dlBtn.classList.remove("hidden");
-        detail.textContent = res.latestMessage ? `New build available: ${res.latestMessage}` : "A newer build is available on kreft.us.";
+        if (latestVer && res.latestMessage) {
+          detail.textContent = `New version ${latestVer} available: ${res.latestMessage}`;
+        } else if (latestVer) {
+          detail.textContent = `New version ${latestVer} is available on kreft.us.`;
+        } else if (res.latestMessage) {
+          detail.textContent = `New build available: ${res.latestMessage}`;
+        } else {
+          detail.textContent = "A newer build is available on kreft.us.";
+        }
         detail.classList.remove("hidden");
         showToast("Update available");
       } else if (res.status === "dev") {

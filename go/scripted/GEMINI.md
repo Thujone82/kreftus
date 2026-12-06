@@ -3,13 +3,13 @@
 ## Project: Scripted (Go Edition)
 
 **Author:** Kreft&Gemini
-**Current Version:** 1.1.0
+**Current Version:** 1.1.1
 
 ---
 
 ### Versioning Rule
 
-- **Format:** `major.minor.revision` (currently `1.1.0`).
+- **Format:** `major.minor.revision` (currently `1.1.1`).
 - **Automatic Revision Bump:** Always advance the `revision` (patch) number on every update to Scripted without asking (e.g., `1.1.0` -> `1.1.1` -> `1.1.2`).
 - **Minor / Major Bumps:** Only advance `minor` or `major` when explicitly directed by the user.
 - **Files to Keep in Sync:**
@@ -31,7 +31,7 @@
 - **System Tray & Manager Window:** Auto-hides the Manager on launch once at least one widget is configured; accessible via the system tray icon or widget context menu.
 - **Desktop Widgets (`widget_window_windows.go`, `host_windows.go`):** Chromeless, rounded Edge WebView2 windows hidden from the Taskbar and Alt+Tab, with smooth drag positioning, symmetrical grid snapping on drop, 8-edge dynamic scaling, 5-second temporary surfacing for **Locate** / **Center Widget**, and per-Virtual-Desktop isolation via a registry watcher (`RegNotifyChangeKeyValue`).
 - **Scriptable Runtime (`web/widget/`, `runtime_proxy.go`):** Top-level `await`, `ListWidget` / `WidgetStack`, HiDPI Canvas `DrawContext`, built-in vector `SFSymbol` library, CORS-free Go HTTP `Request` proxy, persistent sandboxed `FileManager`, and DPAPI `Keychain`.
-- **Update Check (`update.go`, `server.go`):** Queries GitHub commits for `go/scripted` on `main` via `POST /api/check-update` and compares against `buildCommit` embedded at build time.
+- **Update Check (`update.go`, `server.go`, `version.json`):** Fetches `https://kreft.us/go/scripted/version.json` via `POST /api/check-update` to compare semantic versions (`major.minor.revision`), with best-effort GitHub commit summary enrichment.
 - **Cross-Platform Abstraction (`platform.go`, `host_other.go`, `sysinfo_other.go`):** Structured for Phase 2 Linux/macOS support.
 
 ### Build & Test
@@ -39,6 +39,7 @@
 - **Test:** `go test -v ./...`
 - **Build:** `pwsh -NoProfile -ExecutionPolicy Bypass -File ./build.ps1`
   - Produces `./bin/win/x86/scripted.exe` and `./bin/win/x64/scripted.exe` with `-X main.buildCommit` and `-X main.buildTime` injected via `-ldflags`.
+  - Auto-generates `version.json` with the current `appVersion` from `types.go`, `buildTime`, and `commit` for update checks.
 
 ### Source Layout
 

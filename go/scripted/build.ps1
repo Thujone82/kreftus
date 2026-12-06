@@ -42,6 +42,23 @@ try {
 } catch {}
 $buildUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 
+$typesPath = Join-Path $PSScriptRoot "types.go"
+$typesContent = Get-Content -Path $typesPath -Raw
+if ($typesContent -notmatch 'appVersion\s*=\s*"([^"]+)"') {
+    throw "Could not find appVersion in $typesPath"
+}
+$appVer = $Matches[1]
+
+$manifestObj = [ordered]@{
+    version   = $appVer
+    buildTime = $buildUtc
+    commit    = $gitSha
+}
+$manifestJson = ($manifestObj | ConvertTo-Json) -replace "`r?`n", "`r`n"
+$manifestPath = Join-Path $PSScriptRoot "version.json"
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "Wrote version.json (v$appVer)" -ForegroundColor DarkGray
+
 $ldflags = "-s -w -H=windowsgui -X main.buildCommit=$gitSha -X main.buildTime=$buildUtc"
 $rcFile = Join-Path $PSScriptRoot "scripted.rc"
 $icoFile = Join-Path $PSScriptRoot "scripted.ico"

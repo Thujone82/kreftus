@@ -219,7 +219,7 @@ type AppSnapshot struct {
 }
 
 var (
-	appVersion  = "1.1.0"
+	appVersion  = "1.1.1"
 	buildCommit = "dev"
 	buildTime   = ""
 )
