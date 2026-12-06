@@ -84,12 +84,14 @@
                     <span class="section-label">LIVE PREVIEW</span>
                     <div class="preview-meta">
                       <span id="preview-dims">360 × 169</span>
+                      <button type="button" class="btn-mini" id="btn-w-fit-100" title="Expand preview to 1:1 native widget height">1:1 Fit</button>
                       <button type="button" class="btn-mini" id="btn-preview-reload">Reload Preview</button>
                     </div>
                   </div>
                   <div class="preview-stage" id="widget-preview-stage">
                     <iframe id="widget-preview-frame" title="Widget Preview"></iframe>
                   </div>
+                  <div class="preview-resizer bottom" id="w-preview-resizer" title="Drag to resize preview"><span></span></div>
                 </div>
 
                 <div class="form-grid">
@@ -280,11 +282,16 @@
             <div class="script-workspace">
               <textarea id="s-code" spellcheck="false" placeholder="// Write or paste a Scriptable widget script here..."></textarea>
               <div class="script-preview-drawer hidden" id="s-preview-drawer">
+                <div class="preview-resizer" id="s-preview-resizer" title="Drag to resize test preview"><span></span></div>
                 <div class="preview-bar">
                   <span class="section-label">SCRIPT TEST PREVIEW</span>
-                  <button type="button" class="btn-mini" id="btn-s-close-preview">Close</button>
+                  <div class="preview-meta">
+                    <span id="s-preview-meta"></span>
+                    <button type="button" class="btn-mini" id="btn-s-fit-100" title="Expand preview to 1:1 native widget height">1:1 Fit</button>
+                    <button type="button" class="btn-mini" id="btn-s-close-preview">Close</button>
+                  </div>
                 </div>
-                <div class="preview-stage tall">
+                <div class="preview-stage tall" id="script-preview-stage">
                   <iframe id="script-preview-frame" title="Script Test Preview"></iframe>
                 </div>
               </div>

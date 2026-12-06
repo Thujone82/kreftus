@@ -496,6 +496,50 @@ html, body {
   background: transparent;
 }
 
+.preview-resizer {
+  height: 10px;
+  cursor: ns-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  transition: background 0.14s;
+}
+
+.preview-resizer.bottom {
+  border-bottom: none;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.preview-resizer span {
+  width: 42px;
+  height: 3px;
+  border-radius: 99px;
+  background: var(--border-strong);
+  transition: background 0.14s, width 0.14s;
+}
+
+.preview-resizer:hover,
+.preview-resizer.dragging {
+  background: var(--bg-elevated);
+}
+
+.preview-resizer:hover span,
+.preview-resizer.dragging span {
+  background: var(--accent-solid);
+  width: 60px;
+}
+
+body.resizing-preview {
+  cursor: ns-resize !important;
+}
+
+body.resizing-preview iframe {
+  pointer-events: none;
+}
+
 /* Form Elements */
 .section-label {
   font-size: 11px;

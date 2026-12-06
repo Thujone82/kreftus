@@ -276,8 +276,7 @@
 
   function refreshWidgetPreview() {
     const scriptName = $("f-script").value;
-    const spec = (state.sizeFormats || []).find((f) => f.id === selectedSizeFormat) || { width: 360, height: 169 };
-    $("preview-dims").textContent = `${spec.width} × ${spec.height} (${selectedSizeFormat})`;
+    updatePreviewScaleLabel($("widget-preview-stage"), $("preview-dims"), selectedSizeFormat);
     if (!scriptName) return;
     const param = $("f-param").value || "";
     const url = `/widget/?preview=1&script=${encodeURIComponent(scriptName)}&size=${encodeURIComponent(selectedSizeFormat)}&param=${encodeURIComponent(param)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
@@ -591,12 +590,108 @@
 
   $("btn-s-save").addEventListener("click", saveCurrentScript);
 
+  function updatePreviewScaleLabel(stageEl, labelEl, sizeId) {
+    const spec = (state.sizeFormats || []).find((f) => f.id === sizeId) || { width: 360, height: 169 };
+    const availW = Math.max(1, (stageEl.clientWidth || spec.width) - 20);
+    const availH = Math.max(1, (stageEl.clientHeight || spec.height) - 20);
+    const scale = Math.min(1, availW / spec.width, availH / spec.height);
+    const pct = Math.round(scale * 100);
+    labelEl.textContent = `${spec.width} × ${spec.height} · ${pct}%`;
+  }
+
+  function setScriptPreviewHeight(px, persist = true) {
+    const ws = document.querySelector(".script-workspace");
+    const maxH = ws ? Math.max(220, ws.clientHeight - 110) : 640;
+    const clamped = Math.max(120, Math.min(maxH, Math.round(px)));
+    $("script-preview-stage").style.height = `${clamped}px`;
+    if (persist) {
+      try { localStorage.setItem("scripted.scriptPreviewHeight", String(clamped)); } catch (_) {}
+    }
+    updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), $("s-preview-size").value || "medium");
+  }
+
+  function setWidgetPreviewHeight(px, persist = true) {
+    const clamped = Math.max(120, Math.min(660, Math.round(px)));
+    $("widget-preview-stage").style.height = `${clamped}px`;
+    if (persist) {
+      try { localStorage.setItem("scripted.widgetPreviewHeight", String(clamped)); } catch (_) {}
+    }
+    updatePreviewScaleLabel($("widget-preview-stage"), $("preview-dims"), selectedSizeFormat);
+  }
+
+  function wirePreviewResizer(handleEl, stageEl, direction, applyFn) {
+    if (!handleEl || !stageEl) return;
+    handleEl.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = stageEl.getBoundingClientRect().height;
+      handleEl.classList.add("dragging");
+      document.body.classList.add("resizing-preview");
+
+      const onMove = (ev) => {
+        const dy = ev.clientY - startY;
+        const nextH = direction === "top" ? startH - dy : startH + dy;
+        applyFn(nextH, false);
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        handleEl.classList.remove("dragging");
+        document.body.classList.remove("resizing-preview");
+        applyFn(stageEl.getBoundingClientRect().height, true);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+  wirePreviewResizer($("s-preview-resizer"), $("script-preview-stage"), "top", setScriptPreviewHeight);
+  wirePreviewResizer($("w-preview-resizer"), $("widget-preview-stage"), "bottom", setWidgetPreviewHeight);
+
+  // Restore saved preview heights
+  try {
+    const savedSH = parseInt(localStorage.getItem("scripted.scriptPreviewHeight") || "", 10);
+    if (savedSH >= 120) $("script-preview-stage").style.height = `${savedSH}px`;
+    const savedWH = parseInt(localStorage.getItem("scripted.widgetPreviewHeight") || "", 10);
+    if (savedWH >= 120) $("widget-preview-stage").style.height = `${savedWH}px`;
+  } catch (_) {}
+
+  $("btn-s-fit-100").addEventListener("click", () => {
+    const size = $("s-preview-size").value || "medium";
+    const spec = (state.sizeFormats || []).find((f) => f.id === size) || { height: 169 };
+    setScriptPreviewHeight(spec.height + 24, true);
+  });
+
+  $("btn-w-fit-100").addEventListener("click", () => {
+    const spec = (state.sizeFormats || []).find((f) => f.id === selectedSizeFormat) || { height: 169 };
+    setWidgetPreviewHeight(spec.height + 24, true);
+  });
+
   $("btn-s-test").addEventListener("click", async () => {
     const saved = await saveCurrentScript();
     if (!saved) return;
     const size = $("s-preview-size").value || "medium";
     $("s-preview-drawer").classList.remove("hidden");
     $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(saved)}&size=${encodeURIComponent(size)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
+    requestAnimationFrame(() => updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), size));
+  });
+
+  $("s-preview-size").addEventListener("change", () => {
+    if (!$("s-preview-drawer").classList.contains("hidden") && selectedScriptName) {
+      const size = $("s-preview-size").value || "medium";
+      $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(selectedScriptName)}&size=${encodeURIComponent(size)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
+      updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), size);
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (!$("s-preview-drawer").classList.contains("hidden")) {
+      updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), $("s-preview-size").value || "medium");
+    }
+    if (!$("widget-form").classList.contains("hidden")) {
+      updatePreviewScaleLabel($("widget-preview-stage"), $("preview-dims"), selectedSizeFormat);
+    }
   });
 
   $("btn-s-close-preview").addEventListener("click", () => {

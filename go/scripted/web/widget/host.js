@@ -20,6 +20,9 @@
 
   if (isPreview) {
     resizeLayer.classList.add("locked");
+    document.documentElement.style.background = "transparent";
+    document.body.style.background = "transparent";
+    stage.style.borderRadius = "20px";
   }
 
   function postNative(msg) {
@@ -50,7 +53,7 @@
     const vw = window.innerWidth || baseWidth;
     const vh = window.innerHeight || baseHeight;
     if (isPreview) {
-      const s = Math.min(vw / baseWidth, vh / baseHeight);
+      const s = Math.min(1, vw / baseWidth, vh / baseHeight);
       const tx = Math.max(0, (vw - baseWidth * s) / 2);
       const ty = Math.max(0, (vh - baseHeight * s) / 2);
       stage.style.transform = `translate(${tx}px, ${ty}px) scale(${s}, ${s})`;
