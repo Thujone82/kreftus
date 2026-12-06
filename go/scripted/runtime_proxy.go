@@ -100,7 +100,7 @@ func executeProxyRequest(p ProxyRequestPayload) ProxyResponsePayload {
 		req.Header.Set(k, v)
 	}
 	if !hasUA {
-		req.Header.Set("User-Agent", "Scripted/1.0 (Windows; Scriptable-Compatible)")
+		req.Header.Set("User-Agent", "Scripted/"+appVersion+" (Windows; Scriptable-Compatible)")
 	}
 
 	resp, err := client.Do(req)

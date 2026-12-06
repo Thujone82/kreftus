@@ -213,9 +213,16 @@ type AppSnapshot struct {
 	ScriptsDir      string                         `json:"scriptsDir"`
 	SystemDark      bool                           `json:"systemDark"`
 	AppVersion      string                         `json:"appVersion"`
+	BuildCommit     string                         `json:"buildCommit"`
+	BuildTime       string                         `json:"buildTime"`
+	BuildArch       string                         `json:"buildArch"`
 }
 
-const appVersion = "1.0.0"
+var (
+	appVersion  = "1.1.0"
+	buildCommit = "dev"
+	buildTime   = ""
+)
 
 func newID() string {
 	var b [8]byte

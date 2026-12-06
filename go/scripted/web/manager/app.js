@@ -435,6 +435,16 @@
     }).join("");
   }
 
+  function fmtShortDate(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  let updateDownloadUrl = "https://kreft.us/go/scripted/bin/win/x64/scripted.exe";
+  let updateProjectUrl = "https://kreft.us/scripted/";
+
   function renderSettings() {
     const s = state.settings || {};
     $("set-theme").value = s.theme || "dark";
@@ -442,6 +452,16 @@
     $("set-autostart").checked = Boolean(s.startWithWindows);
     $("set-minimized").checked = Boolean(s.startMinimized);
     $("set-storage-dir").textContent = state.storageDir || "";
+
+    const arch = state.buildArch || "win";
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.0"} (${arch})`;
+    const rawSha = (state.buildCommit || "dev").trim();
+    const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
+    const bt = fmtShortDate(state.buildTime);
+    $("upd-build-info").textContent = bt ? `${shortSha} · ${bt}` : shortSha;
+    updateDownloadUrl = arch === "386"
+      ? "https://kreft.us/go/scripted/bin/win/x86/scripted.exe"
+      : "https://kreft.us/go/scripted/bin/win/x64/scripted.exe";
   }
 
   function esc(s) {
@@ -735,6 +755,77 @@
   $("btn-open-data").addEventListener("click", () => api("/api/open-data-dir", { method: "POST" }));
   $("btn-open-scripts").addEventListener("click", () => api("/api/open-scripts-dir", { method: "POST" }));
   $("btn-quit-app").addEventListener("click", () => api("/api/quit", { method: "POST" }));
+
+  $("btn-check-update").addEventListener("click", async () => {
+    const btn = $("btn-check-update");
+    const pill = $("upd-pill");
+    const detail = $("upd-detail");
+    const dlBtn = $("btn-download-update");
+
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+    pill.className = "update-pill checking";
+    pill.textContent = "Checking...";
+    detail.classList.add("hidden");
+
+    try {
+      const res = await api("/api/check-update", { method: "POST" });
+      if (res.downloadUrl) updateDownloadUrl = res.downloadUrl;
+      if (res.projectUrl) updateProjectUrl = res.projectUrl;
+
+      const latestSha = res.latestCommit ? res.latestCommit.slice(0, 7) : "";
+      const latestDt = fmtShortDate(res.latestDate);
+      if (latestSha) {
+        $("upd-latest-info").textContent = latestDt ? `${latestSha} · ${latestDt}` : latestSha;
+      }
+
+      pill.className = `update-pill ${res.status || "error"}`;
+      if (res.status === "up_to_date") {
+        pill.textContent = "Up to date";
+        dlBtn.classList.add("hidden");
+        if (res.latestMessage) {
+          detail.textContent = `Latest: ${res.latestMessage}`;
+          detail.classList.remove("hidden");
+        }
+        showToast("Scripted is up to date");
+      } else if (res.status === "update_available") {
+        pill.textContent = "Update available";
+        dlBtn.classList.remove("hidden");
+        detail.textContent = res.latestMessage ? `New build available: ${res.latestMessage}` : "A newer build is available on kreft.us.";
+        detail.classList.remove("hidden");
+        showToast("Update available");
+      } else if (res.status === "dev") {
+        pill.textContent = "Dev build";
+        dlBtn.classList.remove("hidden");
+        if (res.latestMessage) {
+          detail.textContent = `Development build · Latest published: ${res.latestMessage}`;
+          detail.classList.remove("hidden");
+        }
+      } else {
+        pill.textContent = "Check failed";
+        dlBtn.classList.add("hidden");
+        detail.textContent = res.error || "Unable to reach update server.";
+        detail.classList.remove("hidden");
+      }
+    } catch (err) {
+      pill.className = "update-pill error";
+      pill.textContent = "Check failed";
+      dlBtn.classList.add("hidden");
+      detail.textContent = err.message || "Update check failed";
+      detail.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check for Updates";
+    }
+  });
+
+  $("btn-download-update").addEventListener("click", () => {
+    api("/api/open-url", { method: "POST", body: { url: updateDownloadUrl } });
+  });
+
+  $("btn-open-project").addEventListener("click", () => {
+    api("/api/open-url", { method: "POST", body: { url: updateProjectUrl } });
+  });
 
   // Ctrl+S shortcut in Script editor
   window.addEventListener("keydown", (e) => {

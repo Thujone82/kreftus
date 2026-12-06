@@ -322,6 +322,33 @@
       <section class="tab-panel" id="tab-settings">
         <div class="settings-shell">
           <div class="settings-card">
+            <div class="version-header">
+              <h3>Version &amp; Updates</h3>
+              <span class="update-pill idle" id="upd-pill">Not checked</span>
+            </div>
+            <div class="version-grid">
+              <div class="version-cell">
+                <span class="version-lbl">Installed Version</span>
+                <strong class="version-val" id="upd-current-ver">v1.1.0</strong>
+              </div>
+              <div class="version-cell">
+                <span class="version-lbl">Build Info</span>
+                <strong class="version-val" id="upd-build-info">dev</strong>
+              </div>
+              <div class="version-cell">
+                <span class="version-lbl">Latest Published</span>
+                <strong class="version-val" id="upd-latest-info">Click Check for Updates</strong>
+              </div>
+            </div>
+            <div class="update-detail hidden" id="upd-detail"></div>
+            <div class="inline-row">
+              <button type="button" class="btn btn-primary" id="btn-check-update">Check for Updates</button>
+              <button type="button" class="btn hidden" id="btn-download-update">Download Update</button>
+              <button type="button" class="btn btn-ghost" id="btn-open-project">Project Page</button>
+            </div>
+          </div>
+
+          <div class="settings-card">
             <h3>Appearance &amp; Startup</h3>
             <div class="form-grid">
               <label class="field">

@@ -33,7 +33,16 @@ Write-Host "Preparing output directories..." -ForegroundColor Cyan
 New-Item -Path "./bin/win/x86" -ItemType Directory -Force | Out-Null
 New-Item -Path "./bin/win/x64" -ItemType Directory -Force | Out-Null
 
-$ldflags = "-s -w -H=windowsgui"
+$gitSha = "dev"
+try {
+    $rawSha = (git -C $PSScriptRoot rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rawSha)) {
+        $gitSha = $rawSha.Trim()
+    }
+} catch {}
+$buildUtc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+
+$ldflags = "-s -w -H=windowsgui -X main.buildCommit=$gitSha -X main.buildTime=$buildUtc"
 $rcFile = Join-Path $PSScriptRoot "scripted.rc"
 $icoFile = Join-Path $PSScriptRoot "scripted.ico"
 $hasIcon = (Test-Path $rcFile) -and (Test-Path $icoFile) -and (Get-Command windres -ErrorAction SilentlyContinue)

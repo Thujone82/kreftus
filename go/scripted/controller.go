@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -129,6 +130,9 @@ func (c *AppController) Snapshot() AppSnapshot {
 		ScriptsDir:      c.store.ScriptsDir(),
 		SystemDark:      sysDark,
 		AppVersion:      appVersion,
+		BuildCommit:     buildCommit,
+		BuildTime:       buildTime,
+		BuildArch:       runtime.GOARCH,
 	}
 }
 
