@@ -65,4 +65,35 @@ func TestLocalServerAuthAndState(t *testing.T) {
 	if !sm.OK || sm.CPUCores <= 0 {
 		t.Fatalf("unexpected SystemMetrics payload: %+v", sm)
 	}
+
+	// Widget payload must include pre-injected sysinfo to avoid extra XHR per refresh
+	w, err := st.UpsertWidget(WidgetConfig{
+		Name:       "test-hello",
+		ScriptName: "hello-scripted.js",
+		SizeFormat: "medium",
+		Visible:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqPay, _ := http.NewRequest("GET", srv.baseURL+"/api/widget/"+w.ID+"/payload", nil)
+	reqPay.Header.Set("X-Scripted-Token", srv.Token())
+	respPay, err := http.DefaultClient.Do(reqPay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respPay.Body.Close()
+	if respPay.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for widget payload, got %d", respPay.StatusCode)
+	}
+	var payload struct {
+		ScriptSource string        `json:"scriptSource"`
+		SysInfo      SystemMetrics `json:"sysinfo"`
+	}
+	if err := json.NewDecoder(respPay.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode widget payload: %v", err)
+	}
+	if payload.ScriptSource == "" || !payload.SysInfo.OK || payload.SysInfo.CPUCores <= 0 {
+		t.Fatalf("expected scriptSource and valid sysinfo in widget payload, got len=%d sysinfo=%+v", len(payload.ScriptSource), payload.SysInfo)
+	}
 }

@@ -32,14 +32,59 @@ const (
 )
 
 type widgetWindow struct {
-	id         string
-	host       *winHost
-	hwnd       uintptr
-	chromium   *edge.Chromium
-	cfg        WidgetConfig
-	ready      bool
-	surfaced   bool
-	surfaceGen uint64
+	id             string
+	host           *winHost
+	hwnd           uintptr
+	chromium       *edge.Chromium
+	cfg            WidgetConfig
+	ready          bool
+	surfaced       bool
+	pendingRefresh bool
+	surfaceGen     uint64
+}
+
+func releaseCOM(ptr unsafe.Pointer) {
+	if ptr == nil {
+		return
+	}
+	vtbl := (*[3]uintptr)(unsafe.Pointer(*(*uintptr)(ptr)))
+	_, _, _ = syscall.SyscallN(vtbl[2], uintptr(ptr))
+}
+
+func closeChromium(c *edge.Chromium) {
+	if c == nil {
+		return
+	}
+	if ctrl := c.GetController(); ctrl != nil {
+		ctrlPtr := unsafe.Pointer(ctrl)
+		vtbl := (*[26]uintptr)(unsafe.Pointer(*(*uintptr)(ctrlPtr)))
+		_, _, _ = syscall.SyscallN(vtbl[24], uintptr(ctrlPtr)) // ICoreWebView2Controller::Close
+		_, _, _ = syscall.SyscallN(vtbl[2], uintptr(ctrlPtr))  // IUnknown::Release
+	}
+}
+
+func postWebMessage(c *edge.Chromium, msg string) bool {
+	if c == nil {
+		return false
+	}
+	ctrl := c.GetController()
+	if ctrl == nil {
+		return false
+	}
+	ctrlPtr := unsafe.Pointer(ctrl)
+	ctrlVtbl := (*[26]uintptr)(unsafe.Pointer(*(*uintptr)(ctrlPtr)))
+	var wvPtr uintptr
+	hr, _, _ := syscall.SyscallN(ctrlVtbl[25], uintptr(ctrlPtr), uintptr(unsafe.Pointer(&wvPtr))) // GetCoreWebView2
+	if int32(hr) < 0 || wvPtr == 0 {
+		return false
+	}
+	defer releaseCOM(unsafe.Pointer(wvPtr))
+
+	wvVtbl := (*[36]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wvPtr))))
+	msgPtr := utf16Ptr(msg)
+	hrPost, _, _ := syscall.SyscallN(wvVtbl[33], wvPtr, uintptr(unsafe.Pointer(msgPtr))) // PostWebMessageAsString
+	runtime.KeepAlive(msgPtr)
+	return int32(hrPost) >= 0
 }
 
 var (
@@ -123,6 +168,10 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 		if prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio {
 			ww.notifyConfigUpdated()
 		}
+		if ww.pendingRefresh {
+			ww.pendingRefresh = false
+			ww.triggerRefresh()
+		}
 	}
 }
 
@@ -188,10 +237,12 @@ func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
 	if wvSettings, err := chromium.GetSettings(); err == nil && wvSettings != nil {
 		_ = wvSettings.PutAreDefaultContextMenusEnabled(false)
 		_ = wvSettings.PutAreDevToolsEnabled(false)
+		releaseCOM(unsafe.Pointer(wvSettings))
 	}
 	if ctrl := chromium.GetController(); ctrl != nil {
 		if ctrl2 := ctrl.GetICoreWebView2Controller2(); ctrl2 != nil {
 			_ = ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{A: 255, R: 11, G: 17, B: 32})
+			releaseCOM(unsafe.Pointer(ctrl2))
 		}
 	}
 
@@ -280,6 +331,7 @@ func (ww *widgetWindow) destroy() {
 	widgetWndMu.Unlock()
 	if ww.chromium != nil {
 		_ = ww.chromium.Hide()
+		closeChromium(ww.chromium)
 		ww.chromium = nil
 	}
 	_, _, _ = procDestroyWindow.Call(ww.hwnd)
@@ -288,13 +340,17 @@ func (ww *widgetWindow) destroy() {
 
 func (ww *widgetWindow) notifyConfigUpdated() {
 	if ww.chromium != nil {
-		ww.chromium.Eval("window.__scriptedSyncConfig && window.__scriptedSyncConfig();")
+		if !postWebMessage(ww.chromium, "host:syncConfig") {
+			ww.chromium.Eval("window.__scriptedSyncConfig && window.__scriptedSyncConfig();")
+		}
 	}
 }
 
 func (ww *widgetWindow) triggerRefresh() {
 	if ww.chromium != nil {
-		ww.chromium.Eval("window.__scriptedRefresh && window.__scriptedRefresh();")
+		if !postWebMessage(ww.chromium, "host:refresh") {
+			ww.chromium.Eval("window.__scriptedRefresh && window.__scriptedRefresh();")
+		}
 	}
 }
 
@@ -323,7 +379,9 @@ func (ww *widgetWindow) highlightPulse(dur time.Duration) {
 		}()
 	}
 	if ww.chromium != nil {
-		ww.chromium.Eval(fmt.Sprintf("window.__scriptedHighlight && window.__scriptedHighlight(%d);", dur.Milliseconds()))
+		if !postWebMessage(ww.chromium, fmt.Sprintf("host:highlight:%d", dur.Milliseconds())) {
+			ww.chromium.Eval(fmt.Sprintf("window.__scriptedHighlight && window.__scriptedHighlight(%d);", dur.Milliseconds()))
+		}
 	}
 }
 

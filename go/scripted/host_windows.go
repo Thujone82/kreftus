@@ -277,6 +277,7 @@ func (h *winHost) ensureManagerWindow(focusWidgetID string, openAdd bool) error 
 	if wvSettings, err := chromium.GetSettings(); err == nil && wvSettings != nil {
 		_ = wvSettings.PutAreDefaultContextMenusEnabled(false)
 		_ = wvSettings.PutAreDevToolsEnabled(false)
+		releaseCOM(unsafe.Pointer(wvSettings))
 	}
 
 	h.applyThemeUI(theme)
@@ -333,6 +334,7 @@ func (h *winHost) cleanupAll() {
 	}
 	if h.mgrChromium != nil {
 		_ = h.mgrChromium.Hide()
+		closeChromium(h.mgrChromium)
 		h.mgrChromium = nil
 	}
 	if h.mgrHwnd != 0 {
@@ -420,6 +422,11 @@ func (h *winHost) RemoveWidget(id string) {
 func (h *winHost) RefreshWidget(id string) {
 	h.dispatchUI(func() {
 		if ww, ok := h.widgets[id]; ok {
+			if !h.shouldShowWidgetOnCurrentDesktop(ww.cfg) {
+				ww.pendingRefresh = true
+				return
+			}
+			ww.pendingRefresh = false
 			ww.triggerRefresh()
 		}
 	})
@@ -562,6 +569,7 @@ func (h *winHost) applyThemeUI(theme string) {
 					col = edge.COREWEBVIEW2_COLOR{A: 255, R: 241, G: 245, B: 249}
 				}
 				_ = ctrl2.PutDefaultBackgroundColor(col)
+				releaseCOM(unsafe.Pointer(ctrl2))
 			}
 		}
 	}

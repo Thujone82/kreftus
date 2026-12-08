@@ -67,8 +67,9 @@ type SystemMonitor struct {
 	prevRx     uint64
 	prevTx     uint64
 
-	latest  SystemMetrics
-	history []SystemHistoryPoint
+	latest      SystemMetrics
+	history     []SystemHistoryPoint
+	lastQueried time.Time
 }
 
 func NewSystemMonitor() *SystemMonitor {
@@ -96,6 +97,7 @@ func (m *SystemMonitor) Start() {
 		return
 	}
 	m.started = true
+	m.lastQueried = time.Now()
 	m.mu.Unlock()
 
 	// Seed baseline counters immediately so the first real tick produces accurate deltas.
@@ -123,14 +125,19 @@ func (m *SystemMonitor) loop() {
 		m.sampleOnce()
 	}
 
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-m.stopCh:
 			return
 		case <-ticker.C:
-			m.sampleOnce()
+			m.mu.Lock()
+			idle := !m.lastQueried.IsZero() && time.Since(m.lastQueried) > 2*time.Minute
+			m.mu.Unlock()
+			if !idle {
+				m.sampleOnce()
+			}
 		}
 	}
 }
@@ -138,6 +145,7 @@ func (m *SystemMonitor) loop() {
 // Snapshot returns the most recent local system metrics, sampling immediately if stale.
 func (m *SystemMonitor) Snapshot() SystemMetrics {
 	m.mu.Lock()
+	m.lastQueried = time.Now()
 	stale := m.latest.SampledAt == 0 || time.Since(time.Unix(m.latest.SampledAt, 0)) > 5*time.Second
 	m.mu.Unlock()
 	if stale {

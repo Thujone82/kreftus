@@ -21,6 +21,28 @@ import (
 
 const maxProxyResponseBytes = 25 * 1024 * 1024 // 25 MiB
 
+var (
+	defaultProxyTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
+	insecureProxyTransport = &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   4,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		ForceAttemptHTTP2:     true,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+	}
+)
+
 // ProxyRequestPayload is sent by Scriptable's Request runtime to Go's HTTP proxy.
 type ProxyRequestPayload struct {
 	URL           string            `json:"url"`
@@ -77,11 +99,9 @@ func executeProxyRequest(p ProxyRequestPayload) ProxyResponsePayload {
 		}
 	}
 
-	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
+	transport := defaultProxyTransport
 	if p.AllowInsecure {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		transport = insecureProxyTransport
 	}
 	client := &http.Client{
 		Timeout:   timeout,

@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/base64"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -42,6 +44,34 @@ func TestExecuteProxyRequest(t *testing.T) {
 	bad := executeProxyRequest(ProxyRequestPayload{URL: "file:///C:/Windows/win.ini"})
 	if bad.OK {
 		t.Fatal("expected file:// scheme rejection")
+	}
+}
+
+func TestExecuteProxyRequestReusesSharedTransport(t *testing.T) {
+	if defaultProxyTransport == nil || insecureProxyTransport == nil || defaultProxyTransport == insecureProxyTransport {
+		t.Fatal("expected distinct non-nil shared proxy transports")
+	}
+
+	var newConns atomic.Int32
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("pong"))
+	}))
+	ts.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			newConns.Add(1)
+		}
+	}
+	ts.Start()
+	defer ts.Close()
+
+	for i := 0; i < 4; i++ {
+		res := executeProxyRequest(ProxyRequestPayload{URL: ts.URL, Method: "GET", TimeoutSec: 5})
+		if !res.OK || res.StatusCode != 200 {
+			t.Fatalf("call %d failed: %+v", i, res)
+		}
+	}
+	if got := newConns.Load(); got != 1 {
+		t.Fatalf("expected 1 pooled TCP connection across 4 sequential calls, got %d", got)
 	}
 }
 

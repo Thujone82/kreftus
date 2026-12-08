@@ -454,7 +454,7 @@
     $("set-storage-dir").textContent = state.storageDir || "";
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.1"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.2"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);

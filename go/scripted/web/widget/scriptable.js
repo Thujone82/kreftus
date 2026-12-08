@@ -5,6 +5,450 @@
   const SYS_FONT = '"Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
   const MONO_FONT = '"Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace';
   const ROUNDED_FONT = '"Segoe UI Variable Display", "Segoe UI", ui-rounded, system-ui, sans-serif';
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const MAX_COMPILED_CACHE = 4;
+  const compiledRunnerCache = new Map();
+  let activeTimers = [];
+
+  function clearScheduledTimers() {
+    for (let i = 0; i < activeTimers.length; i++) {
+      const t = activeTimers[i];
+      if (t.repeats) clearInterval(t.id);
+      else clearTimeout(t.id);
+    }
+    activeTimers.length = 0;
+  }
+
+  function getCompiledRunner(keys, source) {
+    const cacheKey = keys.join(",") + "\0" + source;
+    let fn = compiledRunnerCache.get(cacheKey);
+    if (!fn) {
+      fn = new AsyncFunction(...keys, source);
+      if (compiledRunnerCache.size >= MAX_COMPILED_CACHE) {
+        const oldestKey = compiledRunnerCache.keys().next().value;
+        compiledRunnerCache.delete(oldestKey);
+      }
+      compiledRunnerCache.set(cacheKey, fn);
+    }
+    return fn;
+  }
+
+  // --- Geometry ---
+  class Point {
+    constructor(x = 0, y = 0) {
+      this.x = Number(x) || 0;
+      this.y = Number(y) || 0;
+    }
+  }
+
+  class Size {
+    constructor(width = 0, height = 0) {
+      this.width = Number(width) || 0;
+      this.height = Number(height) || 0;
+    }
+  }
+
+  class Rect {
+    constructor(x = 0, y = 0, width = 0, height = 0) {
+      this.x = Number(x) || 0;
+      this.y = Number(y) || 0;
+      this.width = Number(width) || 0;
+      this.height = Number(height) || 0;
+    }
+    get minX() { return this.x; }
+    get minY() { return this.y; }
+    get maxX() { return this.x + this.width; }
+    get maxY() { return this.y + this.height; }
+    get origin() { return new Point(this.x, this.y); }
+    get size() { return new Size(this.width, this.height); }
+  }
+
+  // --- Color ---
+  function parseHex(hexStr) {
+    let s = String(hexStr || "#000000").trim().replace(/^#/, "");
+    if (s.length === 3) {
+      s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
+    } else if (s.length === 4) {
+      s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    }
+    const r = parseInt(s.slice(0, 2), 16) || 0;
+    const g = parseInt(s.slice(2, 4), 16) || 0;
+    const b = parseInt(s.slice(4, 6), 16) || 0;
+    let a = 1;
+    if (s.length >= 8) {
+      a = (parseInt(s.slice(6, 8), 16) || 0) / 255;
+    }
+    return { r, g, b, a };
+  }
+
+  function colorToCSS(c) {
+    if (!c) return null;
+    if (typeof c.toCSS === "function") return c.toCSS();
+    if (typeof c === "string") return c;
+    return null;
+  }
+
+  // --- LinearGradient ---
+  class LinearGradient {
+    constructor() {
+      this.colors = [];
+      this.locations = [];
+      this.startPoint = new Point(0, 0);
+      this.endPoint = new Point(0, 1);
+    }
+    toCSS() {
+      if (!Array.isArray(this.colors) || this.colors.length === 0) return "";
+      const sp = this.startPoint || new Point(0, 0);
+      const ep = this.endPoint || new Point(0, 1);
+      const dx = ep.x - sp.x;
+      const dy = ep.y - sp.y;
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+      const stops = this.colors.map((col, idx) => {
+        const css = colorToCSS(col) || "#000000";
+        if (Array.isArray(this.locations) && this.locations[idx] !== undefined) {
+          return `${css} ${(Number(this.locations[idx]) * 100).toFixed(1)}%`;
+        }
+        return css;
+      });
+      return `linear-gradient(${angle.toFixed(1)}deg, ${stops.join(", ")})`;
+    }
+  }
+
+  // --- Font ---
+  class Font {
+    constructor(name, size) {
+      this.name = name || "";
+      this.size = Number(size) || 14;
+      this.weight = 400;
+      this.style = "normal";
+      this.family = name ? `"${name}", ${SYS_FONT}` : SYS_FONT;
+      this.monospaced = false;
+    }
+    toCanvasFont() {
+      return `${this.style} ${this.weight} ${this.size}px ${this.family}`;
+    }
+    static _make(size, weight, family, style = "normal", mono = false) {
+      const f = new Font("", size);
+      f.weight = weight;
+      f.family = family;
+      f.style = style;
+      f.monospaced = mono;
+      return f;
+    }
+    static systemFont(s) { return Font._make(s, 400, SYS_FONT); }
+    static ultraLightSystemFont(s) { return Font._make(s, 100, SYS_FONT); }
+    static thinSystemFont(s) { return Font._make(s, 200, SYS_FONT); }
+    static lightSystemFont(s) { return Font._make(s, 300, SYS_FONT); }
+    static regularSystemFont(s) { return Font._make(s, 400, SYS_FONT); }
+    static mediumSystemFont(s) { return Font._make(s, 500, SYS_FONT); }
+    static semiboldSystemFont(s) { return Font._make(s, 600, SYS_FONT); }
+    static boldSystemFont(s) { return Font._make(s, 700, SYS_FONT); }
+    static heavySystemFont(s) { return Font._make(s, 800, SYS_FONT); }
+    static blackSystemFont(s) { return Font._make(s, 900, SYS_FONT); }
+    static italicSystemFont(s) { return Font._make(s, 400, SYS_FONT, "italic"); }
+
+    static ultraLightMonospacedSystemFont(s) { return Font._make(s, 100, MONO_FONT, "normal", true); }
+    static thinMonospacedSystemFont(s) { return Font._make(s, 200, MONO_FONT, "normal", true); }
+    static lightMonospacedSystemFont(s) { return Font._make(s, 300, MONO_FONT, "normal", true); }
+    static regularMonospacedSystemFont(s) { return Font._make(s, 400, MONO_FONT, "normal", true); }
+    static mediumMonospacedSystemFont(s) { return Font._make(s, 500, MONO_FONT, "normal", true); }
+    static semiboldMonospacedSystemFont(s) { return Font._make(s, 600, MONO_FONT, "normal", true); }
+    static boldMonospacedSystemFont(s) { return Font._make(s, 700, MONO_FONT, "normal", true); }
+    static heavyMonospacedSystemFont(s) { return Font._make(s, 800, MONO_FONT, "normal", true); }
+    static blackMonospacedSystemFont(s) { return Font._make(s, 900, MONO_FONT, "normal", true); }
+
+    static ultraLightRoundedSystemFont(s) { return Font._make(s, 100, ROUNDED_FONT); }
+    static thinRoundedSystemFont(s) { return Font._make(s, 200, ROUNDED_FONT); }
+    static lightRoundedSystemFont(s) { return Font._make(s, 300, ROUNDED_FONT); }
+    static regularRoundedSystemFont(s) { return Font._make(s, 400, ROUNDED_FONT); }
+    static mediumRoundedSystemFont(s) { return Font._make(s, 500, ROUNDED_FONT); }
+    static semiboldRoundedSystemFont(s) { return Font._make(s, 600, ROUNDED_FONT); }
+    static boldRoundedSystemFont(s) { return Font._make(s, 700, ROUNDED_FONT); }
+    static heavyRoundedSystemFont(s) { return Font._make(s, 800, ROUNDED_FONT); }
+    static blackRoundedSystemFont(s) { return Font._make(s, 900, ROUNDED_FONT); }
+
+    static largeTitle() { return Font.regularSystemFont(34); }
+    static title1() { return Font.regularSystemFont(28); }
+    static title2() { return Font.regularSystemFont(22); }
+    static title3() { return Font.regularSystemFont(20); }
+    static headline() { return Font.semiboldSystemFont(17); }
+    static subheadline() { return Font.regularSystemFont(15); }
+    static body() { return Font.regularSystemFont(17); }
+    static callout() { return Font.regularSystemFont(16); }
+    static footnote() { return Font.regularSystemFont(13); }
+    static caption1() { return Font.regularSystemFont(12); }
+    static caption2() { return Font.regularSystemFont(11); }
+  }
+
+  // --- Path ---
+  class Path {
+    constructor() {
+      this._ops = [];
+    }
+    move(pt) { this._ops.push({ t: "move", x: pt.x, y: pt.y }); }
+    addLine(pt) { this._ops.push({ t: "line", x: pt.x, y: pt.y }); }
+    addLines(pts) {
+      if (!Array.isArray(pts) || pts.length === 0) return;
+      this.move(pts[0]);
+      for (let i = 1; i < pts.length; i++) this.addLine(pts[i]);
+    }
+    addRect(rect) { this._ops.push({ t: "rect", r: rect }); }
+    addRects(rects) { (rects || []).forEach((r) => this.addRect(r)); }
+    addEllipse(rect) { this._ops.push({ t: "ellipse", r: rect }); }
+    addRoundedRect(rect, cornerWidth, cornerHeight) {
+      this._ops.push({ t: "rrect", r: rect, rx: Number(cornerWidth) || 0, ry: Number(cornerHeight ?? cornerWidth) || 0 });
+    }
+    addCurve(point, control1, control2) {
+      this._ops.push({ t: "bezier", p: point, c1: control1, c2: control2 });
+    }
+    addQuadCurve(point, control) {
+      this._ops.push({ t: "quad", p: point, c: control });
+    }
+    closeSubpath() { this._ops.push({ t: "close" }); }
+
+    _replay(ctx) {
+      for (const op of this._ops) {
+        switch (op.t) {
+          case "move": ctx.moveTo(op.x, op.y); break;
+          case "line": ctx.lineTo(op.x, op.y); break;
+          case "rect": ctx.rect(op.r.x, op.r.y, op.r.width, op.r.height); break;
+          case "ellipse":
+            ctx.ellipse(
+              op.r.x + op.r.width / 2,
+              op.r.y + op.r.height / 2,
+              Math.abs(op.r.width / 2),
+              Math.abs(op.r.height / 2),
+              0, 0, Math.PI * 2
+            );
+            break;
+          case "rrect": {
+            const { x, y, width: w, height: h } = op.r;
+            const rx = Math.min(Math.max(0, op.rx), w / 2);
+            const ry = Math.min(Math.max(0, op.ry), h / 2);
+            ctx.moveTo(x + rx, y);
+            ctx.lineTo(x + w - rx, y);
+            ctx.quadraticCurveTo(x + w, y, x + w, y + ry);
+            ctx.lineTo(x + w, y + h - ry);
+            ctx.quadraticCurveTo(x + w, y + h, x + w - rx, y + h);
+            ctx.lineTo(x + rx, y + h);
+            ctx.quadraticCurveTo(x, y + h, x, y + h - ry);
+            ctx.lineTo(x, y + ry);
+            ctx.quadraticCurveTo(x, y, x + rx, y);
+            ctx.closePath();
+            break;
+          }
+          case "bezier":
+            ctx.bezierCurveTo(op.c1.x, op.c1.y, op.c2.x, op.c2.y, op.p.x, op.p.y);
+            break;
+          case "quad":
+            ctx.quadraticCurveTo(op.c.x, op.c.y, op.p.x, op.p.y);
+            break;
+          case "close":
+            ctx.closePath();
+            break;
+        }
+      }
+    }
+  }
+
+  // --- Widget Elements ---
+  class WidgetSpacer {
+    constructor(length = null) {
+      this._type = "spacer";
+      this.length = length !== undefined && length !== null ? Number(length) : null;
+    }
+  }
+
+  class WidgetText {
+    constructor(text) {
+      this._type = "text";
+      this.text = String(text ?? "");
+      this.textColor = null;
+      this.font = null;
+      this.textOpacity = 1;
+      this.lineLimit = 0;
+      this.minimumScaleFactor = 1;
+      this.shadowColor = null;
+      this.shadowRadius = 0;
+      this.shadowOffset = new Point(0, 0);
+      this.url = null;
+      this._align = "left";
+    }
+    leftAlignText() { this._align = "left"; }
+    centerAlignText() { this._align = "center"; }
+    rightAlignText() { this._align = "right"; }
+  }
+
+  class WidgetDate {
+    constructor(date) {
+      this._type = "date";
+      this.date = date instanceof Date ? date : new Date(date || Date.now());
+      this.textColor = null;
+      this.font = null;
+      this.textOpacity = 1;
+      this.lineLimit = 0;
+      this.minimumScaleFactor = 1;
+      this.shadowColor = null;
+      this.shadowRadius = 0;
+      this.shadowOffset = new Point(0, 0);
+      this.url = null;
+      this._align = "left";
+      this._dateStyle = "date";
+    }
+    leftAlignText() { this._align = "left"; }
+    centerAlignText() { this._align = "center"; }
+    rightAlignText() { this._align = "right"; }
+    applyTimeStyle() { this._dateStyle = "time"; }
+    applyDateStyle() { this._dateStyle = "date"; }
+    applyRelativeStyle() { this._dateStyle = "relative"; }
+    applyOffsetStyle() { this._dateStyle = "offset"; }
+    applyTimerStyle() { this._dateStyle = "timer"; }
+  }
+
+  class WidgetImage {
+    constructor(image) {
+      this._type = "image";
+      this.image = image;
+      this.resizable = true;
+      this.imageSize = null;
+      this.imageOpacity = 1;
+      this.cornerRadius = 0;
+      this.borderWidth = 0;
+      this.borderColor = null;
+      this.containerRelativeShape = false;
+      this.tintColor = null;
+      this.url = null;
+      this._align = "left";
+      this._contentMode = "fit";
+    }
+    leftAlignImage() { this._align = "left"; }
+    centerAlignImage() { this._align = "center"; }
+    rightAlignImage() { this._align = "right"; }
+    applyFittingContentMode() { this._contentMode = "fit"; }
+    applyFillingContentMode() { this._contentMode = "fill"; }
+  }
+
+  class WidgetStack {
+    constructor() {
+      this._type = "stack";
+      this._children = [];
+      this._direction = "row"; // Scriptable stacks default to horizontal!
+      this._alignContent = "flex-start";
+      this._padding = null;
+      this.backgroundColor = null;
+      this.backgroundImage = null;
+      this.backgroundGradient = null;
+      this.spacing = 0;
+      this.size = null;
+      this.cornerRadius = 0;
+      this.borderWidth = 0;
+      this.borderColor = null;
+      this.url = null;
+    }
+    addText(text) { const el = new WidgetText(text); this._children.push(el); return el; }
+    addDate(date) { const el = new WidgetDate(date); this._children.push(el); return el; }
+    addImage(img) { const el = new WidgetImage(img); this._children.push(el); return el; }
+    addStack() { const el = new WidgetStack(); this._children.push(el); return el; }
+    addSpacer(len) { const el = new WidgetSpacer(len); this._children.push(el); return el; }
+    setPadding(top, leading, bottom, trailing) {
+      this._padding = [Number(top) || 0, Number(trailing) || 0, Number(bottom) || 0, Number(leading) || 0];
+    }
+    useDefaultPadding() { this._padding = [8, 8, 8, 8]; }
+    topAlignContent() { this._alignContent = "flex-start"; }
+    centerAlignContent() { this._alignContent = "center"; }
+    bottomAlignContent() { this._alignContent = "flex-end"; }
+    layoutHorizontally() { this._direction = "row"; }
+    layoutVertically() { this._direction = "column"; }
+  }
+
+  class DateFormatter {
+    constructor() {
+      this.dateFormat = "";
+      this.locale = navigator.language || "en-US";
+      this._dateStyle = undefined;
+      this._timeStyle = undefined;
+    }
+    useNoDateStyle() { this._dateStyle = undefined; }
+    useShortDateStyle() { this._dateStyle = "short"; }
+    useMediumDateStyle() { this._dateStyle = "medium"; }
+    useLongDateStyle() { this._dateStyle = "long"; }
+    useFullDateStyle() { this._dateStyle = "full"; }
+    useNoTimeStyle() { this._timeStyle = undefined; }
+    useShortTimeStyle() { this._timeStyle = "short"; }
+    useMediumTimeStyle() { this._timeStyle = "medium"; }
+    useLongTimeStyle() { this._timeStyle = "long"; }
+    useFullTimeStyle() { this._timeStyle = "full"; }
+    string(date) {
+      const d = date instanceof Date ? date : new Date(date);
+      if (this.dateFormat) {
+        const pad = (n, l = 2) => String(n).padStart(l, "0");
+        const h24 = d.getHours();
+        const h12 = h24 % 12 || 12;
+        const tokens = {
+          yyyy: () => String(d.getFullYear()),
+          yy: () => String(d.getFullYear()).slice(-2),
+          MMMM: () => d.toLocaleString(this.locale, { month: "long" }),
+          MMM: () => d.toLocaleString(this.locale, { month: "short" }),
+          MM: () => pad(d.getMonth() + 1),
+          M: () => String(d.getMonth() + 1),
+          dd: () => pad(d.getDate()),
+          d: () => String(d.getDate()),
+          EEEE: () => d.toLocaleString(this.locale, { weekday: "long" }),
+          EEE: () => d.toLocaleString(this.locale, { weekday: "short" }),
+          HH: () => pad(h24),
+          H: () => String(h24),
+          hh: () => pad(h12),
+          h: () => String(h12),
+          mm: () => pad(d.getMinutes()),
+          m: () => String(d.getMinutes()),
+          ss: () => pad(d.getSeconds()),
+          s: () => String(d.getSeconds()),
+          a: () => (h24 >= 12 ? "PM" : "AM"),
+        };
+        return this.dateFormat.replace(
+          /'([^']*)'|yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|h|mm|m|ss|s|a/g,
+          (match, literal) => {
+            if (literal !== undefined) return literal === "" ? "'" : literal;
+            return tokens[match] ? tokens[match]() : match;
+          }
+        );
+      }
+      const opts = {};
+      if (this._dateStyle) opts.dateStyle = this._dateStyle;
+      if (this._timeStyle) opts.timeStyle = this._timeStyle;
+      if (!opts.dateStyle && !opts.timeStyle) {
+        opts.dateStyle = "short";
+        opts.timeStyle = "short";
+      }
+      return new Intl.DateTimeFormat(this.locale, opts).format(d);
+    }
+    date(str) { return new Date(str); }
+  }
+
+  class RelativeDateTimeFormatter {
+    constructor() {
+      this.locale = navigator.language || "en-US";
+      this._numeric = "auto";
+    }
+    useNamedDateTimeStyle() { this._numeric = "auto"; }
+    useNumericDateTimeStyle() { this._numeric = "always"; }
+    string(date, referenceDate = new Date()) {
+      const diffSec = Math.round((new Date(date).getTime() - new Date(referenceDate).getTime()) / 1000);
+      const rtf = new Intl.RelativeTimeFormat(this.locale, { numeric: this._numeric });
+      const abs = Math.abs(diffSec);
+      if (abs < 60) return rtf.format(diffSec, "second");
+      if (abs < 3600) return rtf.format(Math.round(diffSec / 60), "minute");
+      if (abs < 86400) return rtf.format(Math.round(diffSec / 3600), "hour");
+      return rtf.format(Math.round(diffSec / 86400), "day");
+    }
+  }
+
+  function formatLogArgs(items) {
+    return items.map((v) => {
+      if (typeof v === "string") return v;
+      try { return JSON.stringify(v); } catch (_) { return String(v); }
+    }).join(" ");
+  }
 
   function createScriptableEnv(options) {
     const token = options.token || "";
@@ -22,6 +466,7 @@
     let submittedWidget = null;
     let completed = false;
     let shortcutOutput = null;
+    const createdCanvases = [];
 
     function syncPostJSON(url, body) {
       const xhr = new XMLHttpRequest();
@@ -46,54 +491,7 @@
       return JSON.parse(xhr.responseText);
     }
 
-    // --- Geometry ---
-    class Point {
-      constructor(x = 0, y = 0) {
-        this.x = Number(x) || 0;
-        this.y = Number(y) || 0;
-      }
-    }
-
-    class Size {
-      constructor(width = 0, height = 0) {
-        this.width = Number(width) || 0;
-        this.height = Number(height) || 0;
-      }
-    }
-
-    class Rect {
-      constructor(x = 0, y = 0, width = 0, height = 0) {
-        this.x = Number(x) || 0;
-        this.y = Number(y) || 0;
-        this.width = Number(width) || 0;
-        this.height = Number(height) || 0;
-      }
-      get minX() { return this.x; }
-      get minY() { return this.y; }
-      get maxX() { return this.x + this.width; }
-      get maxY() { return this.y + this.height; }
-      get origin() { return new Point(this.x, this.y); }
-      get size() { return new Size(this.width, this.height); }
-    }
-
     // --- Color ---
-    function parseHex(hexStr) {
-      let s = String(hexStr || "#000000").trim().replace(/^#/, "");
-      if (s.length === 3) {
-        s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];
-      } else if (s.length === 4) {
-        s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-      }
-      const r = parseInt(s.slice(0, 2), 16) || 0;
-      const g = parseInt(s.slice(2, 4), 16) || 0;
-      const b = parseInt(s.slice(4, 6), 16) || 0;
-      let a = 1;
-      if (s.length >= 8) {
-        a = (parseInt(s.slice(6, 8), 16) || 0) / 255;
-      }
-      return { r, g, b, a };
-    }
-
     class Color {
       constructor(hex, alpha) {
         const parsed = parseHex(hex);
@@ -128,105 +526,6 @@
       static purple() { return new Color("#af52de"); }
       static brown() { return new Color("#a2845e"); }
       static clear() { return new Color("#000000", 0); }
-    }
-
-    function colorToCSS(c) {
-      if (!c) return null;
-      if (typeof c.toCSS === "function") return c.toCSS();
-      if (typeof c === "string") return c;
-      return null;
-    }
-
-    // --- LinearGradient ---
-    class LinearGradient {
-      constructor() {
-        this.colors = [];
-        this.locations = [];
-        this.startPoint = new Point(0, 0);
-        this.endPoint = new Point(0, 1);
-      }
-      toCSS() {
-        if (!Array.isArray(this.colors) || this.colors.length === 0) return "";
-        const sp = this.startPoint || new Point(0, 0);
-        const ep = this.endPoint || new Point(0, 1);
-        const dx = ep.x - sp.x;
-        const dy = ep.y - sp.y;
-        const angle = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
-        const stops = this.colors.map((col, idx) => {
-          const css = colorToCSS(col) || "#000000";
-          if (Array.isArray(this.locations) && this.locations[idx] !== undefined) {
-            return `${css} ${(Number(this.locations[idx]) * 100).toFixed(1)}%`;
-          }
-          return css;
-        });
-        return `linear-gradient(${angle.toFixed(1)}deg, ${stops.join(", ")})`;
-      }
-    }
-
-    // --- Font ---
-    class Font {
-      constructor(name, size) {
-        this.name = name || "";
-        this.size = Number(size) || 14;
-        this.weight = 400;
-        this.style = "normal";
-        this.family = name ? `"${name}", ${SYS_FONT}` : SYS_FONT;
-        this.monospaced = false;
-      }
-      toCanvasFont() {
-        return `${this.style} ${this.weight} ${this.size}px ${this.family}`;
-      }
-      static _make(size, weight, family, style = "normal", mono = false) {
-        const f = new Font("", size);
-        f.weight = weight;
-        f.family = family;
-        f.style = style;
-        f.monospaced = mono;
-        return f;
-      }
-      static systemFont(s) { return Font._make(s, 400, SYS_FONT); }
-      static ultraLightSystemFont(s) { return Font._make(s, 100, SYS_FONT); }
-      static thinSystemFont(s) { return Font._make(s, 200, SYS_FONT); }
-      static lightSystemFont(s) { return Font._make(s, 300, SYS_FONT); }
-      static regularSystemFont(s) { return Font._make(s, 400, SYS_FONT); }
-      static mediumSystemFont(s) { return Font._make(s, 500, SYS_FONT); }
-      static semiboldSystemFont(s) { return Font._make(s, 600, SYS_FONT); }
-      static boldSystemFont(s) { return Font._make(s, 700, SYS_FONT); }
-      static heavySystemFont(s) { return Font._make(s, 800, SYS_FONT); }
-      static blackSystemFont(s) { return Font._make(s, 900, SYS_FONT); }
-      static italicSystemFont(s) { return Font._make(s, 400, SYS_FONT, "italic"); }
-
-      static ultraLightMonospacedSystemFont(s) { return Font._make(s, 100, MONO_FONT, "normal", true); }
-      static thinMonospacedSystemFont(s) { return Font._make(s, 200, MONO_FONT, "normal", true); }
-      static lightMonospacedSystemFont(s) { return Font._make(s, 300, MONO_FONT, "normal", true); }
-      static regularMonospacedSystemFont(s) { return Font._make(s, 400, MONO_FONT, "normal", true); }
-      static mediumMonospacedSystemFont(s) { return Font._make(s, 500, MONO_FONT, "normal", true); }
-      static semiboldMonospacedSystemFont(s) { return Font._make(s, 600, MONO_FONT, "normal", true); }
-      static boldMonospacedSystemFont(s) { return Font._make(s, 700, MONO_FONT, "normal", true); }
-      static heavyMonospacedSystemFont(s) { return Font._make(s, 800, MONO_FONT, "normal", true); }
-      static blackMonospacedSystemFont(s) { return Font._make(s, 900, MONO_FONT, "normal", true); }
-
-      static ultraLightRoundedSystemFont(s) { return Font._make(s, 100, ROUNDED_FONT); }
-      static thinRoundedSystemFont(s) { return Font._make(s, 200, ROUNDED_FONT); }
-      static lightRoundedSystemFont(s) { return Font._make(s, 300, ROUNDED_FONT); }
-      static regularRoundedSystemFont(s) { return Font._make(s, 400, ROUNDED_FONT); }
-      static mediumRoundedSystemFont(s) { return Font._make(s, 500, ROUNDED_FONT); }
-      static semiboldRoundedSystemFont(s) { return Font._make(s, 600, ROUNDED_FONT); }
-      static boldRoundedSystemFont(s) { return Font._make(s, 700, ROUNDED_FONT); }
-      static heavyRoundedSystemFont(s) { return Font._make(s, 800, ROUNDED_FONT); }
-      static blackRoundedSystemFont(s) { return Font._make(s, 900, ROUNDED_FONT); }
-
-      static largeTitle() { return Font.regularSystemFont(34); }
-      static title1() { return Font.regularSystemFont(28); }
-      static title2() { return Font.regularSystemFont(22); }
-      static title3() { return Font.regularSystemFont(20); }
-      static headline() { return Font.semiboldSystemFont(17); }
-      static subheadline() { return Font.regularSystemFont(15); }
-      static body() { return Font.regularSystemFont(17); }
-      static callout() { return Font.regularSystemFont(16); }
-      static footnote() { return Font.regularSystemFont(13); }
-      static caption1() { return Font.regularSystemFont(12); }
-      static caption2() { return Font.regularSystemFont(11); }
     }
 
     // --- Data ---
@@ -327,77 +626,7 @@
       }
     }
 
-    // --- Path & DrawContext ---
-    class Path {
-      constructor() {
-        this._ops = [];
-      }
-      move(pt) { this._ops.push({ t: "move", x: pt.x, y: pt.y }); }
-      addLine(pt) { this._ops.push({ t: "line", x: pt.x, y: pt.y }); }
-      addLines(pts) {
-        if (!Array.isArray(pts) || pts.length === 0) return;
-        this.move(pts[0]);
-        for (let i = 1; i < pts.length; i++) this.addLine(pts[i]);
-      }
-      addRect(rect) { this._ops.push({ t: "rect", r: rect }); }
-      addRects(rects) { (rects || []).forEach((r) => this.addRect(r)); }
-      addEllipse(rect) { this._ops.push({ t: "ellipse", r: rect }); }
-      addRoundedRect(rect, cornerWidth, cornerHeight) {
-        this._ops.push({ t: "rrect", r: rect, rx: Number(cornerWidth) || 0, ry: Number(cornerHeight ?? cornerWidth) || 0 });
-      }
-      addCurve(point, control1, control2) {
-        this._ops.push({ t: "bezier", p: point, c1: control1, c2: control2 });
-      }
-      addQuadCurve(point, control) {
-        this._ops.push({ t: "quad", p: point, c: control });
-      }
-      closeSubpath() { this._ops.push({ t: "close" }); }
-
-      _replay(ctx) {
-        for (const op of this._ops) {
-          switch (op.t) {
-            case "move": ctx.moveTo(op.x, op.y); break;
-            case "line": ctx.lineTo(op.x, op.y); break;
-            case "rect": ctx.rect(op.r.x, op.r.y, op.r.width, op.r.height); break;
-            case "ellipse":
-              ctx.ellipse(
-                op.r.x + op.r.width / 2,
-                op.r.y + op.r.height / 2,
-                Math.abs(op.r.width / 2),
-                Math.abs(op.r.height / 2),
-                0, 0, Math.PI * 2
-              );
-              break;
-            case "rrect": {
-              const { x, y, width: w, height: h } = op.r;
-              const rx = Math.min(Math.max(0, op.rx), w / 2);
-              const ry = Math.min(Math.max(0, op.ry), h / 2);
-              ctx.moveTo(x + rx, y);
-              ctx.lineTo(x + w - rx, y);
-              ctx.quadraticCurveTo(x + w, y, x + w, y + ry);
-              ctx.lineTo(x + w, y + h - ry);
-              ctx.quadraticCurveTo(x + w, y + h, x + w - rx, y + h);
-              ctx.lineTo(x + rx, y + h);
-              ctx.quadraticCurveTo(x, y + h, x, y + h - ry);
-              ctx.lineTo(x, y + ry);
-              ctx.quadraticCurveTo(x, y, x + rx, y);
-              ctx.closePath();
-              break;
-            }
-            case "bezier":
-              ctx.bezierCurveTo(op.c1.x, op.c1.y, op.c2.x, op.c2.y, op.p.x, op.p.y);
-              break;
-            case "quad":
-              ctx.quadraticCurveTo(op.c.x, op.c.y, op.p.x, op.p.y);
-              break;
-            case "close":
-              ctx.closePath();
-              break;
-          }
-        }
-      }
-    }
-
+    // --- DrawContext ---
     class DrawContext {
       constructor() {
         this._size = new Size(100, 100);
@@ -432,7 +661,8 @@
         const canvas = document.createElement("canvas");
         canvas.width = Math.round(w * scale);
         canvas.height = Math.round(h * scale);
-        const ctx = canvas.getContext("2d");
+        createdCanvases.push(canvas);
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
         ctx.scale(scale, scale);
         if (this._opaque) {
           ctx.fillStyle = "#ffffff";
@@ -553,116 +783,6 @@
           height: this._size.height,
         });
       }
-    }
-
-    // --- Widget Elements ---
-    class WidgetSpacer {
-      constructor(length = null) {
-        this._type = "spacer";
-        this.length = length !== undefined && length !== null ? Number(length) : null;
-      }
-    }
-
-    class WidgetText {
-      constructor(text) {
-        this._type = "text";
-        this.text = String(text ?? "");
-        this.textColor = null;
-        this.font = null;
-        this.textOpacity = 1;
-        this.lineLimit = 0;
-        this.minimumScaleFactor = 1;
-        this.shadowColor = null;
-        this.shadowRadius = 0;
-        this.shadowOffset = new Point(0, 0);
-        this.url = null;
-        this._align = "left";
-      }
-      leftAlignText() { this._align = "left"; }
-      centerAlignText() { this._align = "center"; }
-      rightAlignText() { this._align = "right"; }
-    }
-
-    class WidgetDate {
-      constructor(date) {
-        this._type = "date";
-        this.date = date instanceof Date ? date : new Date(date || Date.now());
-        this.textColor = null;
-        this.font = null;
-        this.textOpacity = 1;
-        this.lineLimit = 0;
-        this.minimumScaleFactor = 1;
-        this.shadowColor = null;
-        this.shadowRadius = 0;
-        this.shadowOffset = new Point(0, 0);
-        this.url = null;
-        this._align = "left";
-        this._dateStyle = "date";
-      }
-      leftAlignText() { this._align = "left"; }
-      centerAlignText() { this._align = "center"; }
-      rightAlignText() { this._align = "right"; }
-      applyTimeStyle() { this._dateStyle = "time"; }
-      applyDateStyle() { this._dateStyle = "date"; }
-      applyRelativeStyle() { this._dateStyle = "relative"; }
-      applyOffsetStyle() { this._dateStyle = "offset"; }
-      applyTimerStyle() { this._dateStyle = "timer"; }
-    }
-
-    class WidgetImage {
-      constructor(image) {
-        this._type = "image";
-        this.image = image;
-        this.resizable = true;
-        this.imageSize = null;
-        this.imageOpacity = 1;
-        this.cornerRadius = 0;
-        this.borderWidth = 0;
-        this.borderColor = null;
-        this.containerRelativeShape = false;
-        this.tintColor = null;
-        this.url = null;
-        this._align = "left";
-        this._contentMode = "fit";
-      }
-      leftAlignImage() { this._align = "left"; }
-      centerAlignImage() { this._align = "center"; }
-      rightAlignImage() { this._align = "right"; }
-      applyFittingContentMode() { this._contentMode = "fit"; }
-      applyFillingContentMode() { this._contentMode = "fill"; }
-    }
-
-    class WidgetStack {
-      constructor() {
-        this._type = "stack";
-        this._children = [];
-        this._direction = "row"; // Scriptable stacks default to horizontal!
-        this._alignContent = "flex-start";
-        this._padding = null;
-        this.backgroundColor = null;
-        this.backgroundImage = null;
-        this.backgroundGradient = null;
-        this.spacing = 0;
-        this.size = null;
-        this.cornerRadius = 0;
-        this.borderWidth = 0;
-        this.borderColor = null;
-        this.url = null;
-      }
-      addText(text) { const el = new WidgetText(text); this._children.push(el); return el; }
-      addDate(date) { const el = new WidgetDate(date); this._children.push(el); return el; }
-      addImage(img) { const el = new WidgetImage(img); this._children.push(el); return el; }
-      addStack() { const el = new WidgetStack(); this._children.push(el); return el; }
-      addSpacer(len) { const el = new WidgetSpacer(len); this._children.push(el); return el; }
-      setPadding(top, leading, bottom, trailing) {
-        this._padding = [Number(top) || 0, Number(trailing) || 0, Number(bottom) || 0, Number(leading) || 0];
-      }
-      useDefaultPadding() { this._padding = [8, 8, 8, 8]; }
-      topAlignContent() { this._alignContent = "flex-start"; }
-      centerAlignContent() { this._alignContent = "center"; }
-      bottomAlignContent() { this._alignContent = "flex-end"; }
-      layoutHorizontally() { this._direction = "row"; }
-      layoutVertically() { this._direction = "column"; }
     }
 
     class ListWidget {
@@ -901,95 +1021,17 @@
       },
     };
 
-    // --- DateFormatters ---
-    class DateFormatter {
-      constructor() {
-        this.dateFormat = "";
-        this.locale = navigator.language || "en-US";
-        this._dateStyle = undefined;
-        this._timeStyle = undefined;
-      }
-      useNoDateStyle() { this._dateStyle = undefined; }
-      useShortDateStyle() { this._dateStyle = "short"; }
-      useMediumDateStyle() { this._dateStyle = "medium"; }
-      useLongDateStyle() { this._dateStyle = "long"; }
-      useFullDateStyle() { this._dateStyle = "full"; }
-      useNoTimeStyle() { this._timeStyle = undefined; }
-      useShortTimeStyle() { this._timeStyle = "short"; }
-      useMediumTimeStyle() { this._timeStyle = "medium"; }
-      useLongTimeStyle() { this._timeStyle = "long"; }
-      useFullTimeStyle() { this._timeStyle = "full"; }
-      string(date) {
-        const d = date instanceof Date ? date : new Date(date);
-        if (this.dateFormat) {
-          const pad = (n, l = 2) => String(n).padStart(l, "0");
-          const h24 = d.getHours();
-          const h12 = h24 % 12 || 12;
-          const tokens = {
-            yyyy: () => String(d.getFullYear()),
-            yy: () => String(d.getFullYear()).slice(-2),
-            MMMM: () => d.toLocaleString(this.locale, { month: "long" }),
-            MMM: () => d.toLocaleString(this.locale, { month: "short" }),
-            MM: () => pad(d.getMonth() + 1),
-            M: () => String(d.getMonth() + 1),
-            dd: () => pad(d.getDate()),
-            d: () => String(d.getDate()),
-            EEEE: () => d.toLocaleString(this.locale, { weekday: "long" }),
-            EEE: () => d.toLocaleString(this.locale, { weekday: "short" }),
-            HH: () => pad(h24),
-            H: () => String(h24),
-            hh: () => pad(h12),
-            h: () => String(h12),
-            mm: () => pad(d.getMinutes()),
-            m: () => String(d.getMinutes()),
-            ss: () => pad(d.getSeconds()),
-            s: () => String(d.getSeconds()),
-            a: () => (h24 >= 12 ? "PM" : "AM"),
-          };
-          return this.dateFormat.replace(
-            /'([^']*)'|yyyy|yy|MMMM|MMM|MM|M|dd|d|EEEE|EEE|HH|H|hh|h|mm|m|ss|s|a/g,
-            (match, literal) => {
-              if (literal !== undefined) return literal === "" ? "'" : literal;
-              return tokens[match] ? tokens[match]() : match;
-            }
-          );
-        }
-        const opts = {};
-        if (this._dateStyle) opts.dateStyle = this._dateStyle;
-        if (this._timeStyle) opts.timeStyle = this._timeStyle;
-        if (!opts.dateStyle && !opts.timeStyle) {
-          opts.dateStyle = "short";
-          opts.timeStyle = "short";
-        }
-        return new Intl.DateTimeFormat(this.locale, opts).format(d);
-      }
-      date(str) { return new Date(str); }
-    }
-
-    class RelativeDateTimeFormatter {
-      constructor() {
-        this.locale = navigator.language || "en-US";
-        this._numeric = "auto";
-      }
-      useNamedDateTimeStyle() { this._numeric = "auto"; }
-      useNumericDateTimeStyle() { this._numeric = "always"; }
-      string(date, referenceDate = new Date()) {
-        const diffSec = Math.round((new Date(date).getTime() - new Date(referenceDate).getTime()) / 1000);
-        const rtf = new Intl.RelativeTimeFormat(this.locale, { numeric: this._numeric });
-        const abs = Math.abs(diffSec);
-        if (abs < 60) return rtf.format(diffSec, "second");
-        if (abs < 3600) return rtf.format(Math.round(diffSec / 60), "minute");
-        if (abs < 86400) return rtf.format(Math.round(diffSec / 3600), "hour");
-        return rtf.format(Math.round(diffSec / 86400), "day");
-      }
-    }
-
     // --- Local Host System Metrics (Scripted Windows Extension) ---
-    let cachedSysInfo = null;
+    let cachedSysInfo = options.sysinfo || null;
+    let usedInitialSysInfo = false;
     function readSystemMetrics(fresh = true) {
-      if (!fresh && cachedSysInfo) return cachedSysInfo;
+      if (cachedSysInfo && (!fresh || !usedInitialSysInfo)) {
+        usedInitialSysInfo = true;
+        return cachedSysInfo;
+      }
       try {
         cachedSysInfo = syncGetJSON("/api/sysinfo");
+        usedInitialSysInfo = true;
         return cachedSysInfo;
       } catch (_) {
         return cachedSysInfo || { ok: false };
@@ -1068,7 +1110,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Scripted-Token": token },
           body: JSON.stringify({ url: String(url) }),
-        }).catch(() => {});
+        }).then((r) => (r ? r.text() : null)).catch(() => {});
       },
       openInApp: (url) => Safari.open(url),
     };
@@ -1082,17 +1124,11 @@
 
     const Timer = {
       schedule: (intervalMs, repeats, fn) => {
-        if (repeats) return setInterval(fn, intervalMs);
-        return setTimeout(fn, intervalMs);
+        const id = repeats ? setInterval(fn, intervalMs) : setTimeout(fn, intervalMs);
+        activeTimers.push({ id, repeats: Boolean(repeats) });
+        return id;
       },
     };
-
-    function formatLogArgs(items) {
-      return items.map((v) => {
-        if (typeof v === "string") return v;
-        try { return JSON.stringify(v); } catch (_) { return String(v); }
-      }).join(" ");
-    }
 
     const log = (...items) => onLog("info", formatLogArgs(items));
     const logWarning = (...items) => onLog("warn", formatLogArgs(items));
@@ -1162,13 +1198,13 @@
     }
 
     async function execute(source) {
+      clearScheduledTimers();
       submittedWidget = null;
       completed = false;
       const globals = buildGlobals({ exports: {} });
       const keys = Object.keys(globals);
       const vals = keys.map((k) => globals[k]);
-      const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-      const runner = new AsyncFunction(...keys, source);
+      const runner = getCompiledRunner(keys, source);
       await runner(...vals);
       return {
         widget: submittedWidget,
@@ -1177,7 +1213,21 @@
       };
     }
 
-    return { execute, colorToCSS };
+    function dispose() {
+      for (let i = 0; i < createdCanvases.length; i++) {
+        const c = createdCanvases[i];
+        if (c) {
+          c.width = 0;
+          c.height = 0;
+        }
+      }
+      createdCanvases.length = 0;
+      cachedSysInfo = null;
+      submittedWidget = null;
+      shortcutOutput = null;
+    }
+
+    return { execute, dispose, colorToCSS };
   }
 
   global.ScriptedRuntime = { createScriptableEnv };

@@ -3,13 +3,13 @@
 ## Project: Scripted (Go Edition)
 
 **Author:** Kreft&Gemini
-**Current Version:** 1.1.1
+**Current Version:** 1.1.2
 
 ---
 
 ### Versioning Rule
 
-- **Format:** `major.minor.revision` (currently `1.1.1`).
+- **Format:** `major.minor.revision` (currently `1.1.2`).
 - **Automatic Revision Bump:** Always advance the `revision` (patch) number on every update to Scripted without asking (e.g., `1.1.0` -> `1.1.1` -> `1.1.2`).
 - **Minor / Major Bumps:** Only advance `minor` or `major` when explicitly directed by the user.
 - **Files to Keep in Sync:**

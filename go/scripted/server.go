@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 )
 
 //go:embed web/manager/* web/widget/*
@@ -47,7 +48,11 @@ func StartLocalServer(ctrl *AppController) (*LocalServer, error) {
 	mux := http.NewServeMux()
 	ls.registerRoutes(mux)
 
-	ls.srv = &http.Server{Handler: mux}
+	ls.srv = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
 	go func() {
 		_ = ls.srv.Serve(ln)
 	}()
@@ -455,6 +460,7 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 			"screenHeight": sh,
 			"screenScale":  sc,
 			"scriptSource": src,
+			"sysinfo":      s.ctrl.sysmon.Snapshot(),
 		})
 
 	case "result":

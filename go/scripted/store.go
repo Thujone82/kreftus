@@ -405,7 +405,7 @@ function createBaseWidget(pad) {
   grad.endPoint = new Point(1, 1);
   w.backgroundGradient = grad;
   w.setPadding(pad[0], pad[1], pad[2], pad[3]);
-  w.refreshAfterDate = new Date(Date.now() + 15 * 1000);
+  w.refreshAfterDate = new Date(Date.now() + 30 * 1000);
   return w;
 }
 

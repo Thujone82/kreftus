@@ -25,6 +25,19 @@
     stage.style.borderRadius = "20px";
   }
 
+  async function drainResponse(resp) {
+    if (!resp) return;
+    try {
+      await resp.text();
+    } catch (_) {
+      try {
+        if (resp.body && typeof resp.body.cancel === "function") {
+          await resp.body.cancel();
+        }
+      } catch (_) {}
+    }
+  }
+
   function postNative(msg) {
     if (isPreview) return;
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
@@ -43,7 +56,7 @@
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Scripted-Token": token },
       body: JSON.stringify(msg),
-    }).catch(() => {});
+    }).then(drainResponse).catch(() => {});
   }
 
   function applyScale() {
@@ -237,14 +250,39 @@
       const c = document.createElement("canvas");
       c.width = src.naturalWidth || 32;
       c.height = src.naturalHeight || 32;
-      const ctx = c.getContext("2d");
+      const ctx = c.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(src, 0, 0);
       ctx.globalCompositeOperation = "source-in";
       ctx.fillStyle = cssColor;
       ctx.fillRect(0, 0, c.width, c.height);
       imgEl.src = c.toDataURL("image/png");
+      c.width = 0;
+      c.height = 0;
+      src.onload = null;
+      src.onerror = null;
+      src.src = "";
+    };
+    src.onerror = () => {
+      src.onload = null;
+      src.onerror = null;
+      src.src = "";
     };
     src.src = dataURL;
+  }
+
+  function releaseStageMedia() {
+    const imgs = stage.querySelectorAll("img");
+    for (let i = 0; i < imgs.length; i++) {
+      imgs[i].onload = null;
+      imgs[i].onerror = null;
+      imgs[i].src = "";
+      imgs[i].removeAttribute("src");
+    }
+    const canvases = stage.querySelectorAll("canvas");
+    for (let i = 0; i < canvases.length; i++) {
+      canvases[i].width = 0;
+      canvases[i].height = 0;
+    }
   }
 
   function renderNode(node, parentDir) {
@@ -393,6 +431,7 @@
       if (dom) root.appendChild(dom);
     }
 
+    releaseStageMedia();
     stage.innerHTML = "";
     stage.appendChild(root);
 
@@ -435,6 +474,7 @@
   }
 
   function renderError(title, msg) {
+    releaseStageMedia();
     stage.innerHTML = `<div class="sw-error-box"><div class="sw-error-title">${escapeHTML(title)}</div><div class="sw-error-msg">${escapeHTML(msg)}</div></div>`;
   }
 
@@ -451,17 +491,18 @@
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Scripted-Token": token },
       body: JSON.stringify({ widgetId, level, message }),
-    }).catch(() => {});
+    }).then(drainResponse).catch(() => {});
   }
 
   async function reportResult(payload) {
     if (isPreview) return;
     try {
-      await fetch(`/api/widget/${encodeURIComponent(widgetId)}/result`, {
+      const resp = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/result`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Scripted-Token": token },
         body: JSON.stringify(payload),
       });
+      await drainResponse(resp);
     } catch (_) {}
   }
 
@@ -506,7 +547,10 @@
         const resp = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/payload`, {
           headers: { "X-Scripted-Token": token },
         });
-        if (!resp.ok) throw new Error(`Failed to load widget payload (HTTP ${resp.status})`);
+        if (!resp.ok) {
+          await drainResponse(resp);
+          throw new Error(`Failed to load widget payload (HTTP ${resp.status})`);
+        }
         payload = await resp.json();
       }
 
@@ -538,31 +582,36 @@
         screenHeight: payload.screenHeight,
         screenScale: payload.screenScale,
         scriptName: payload.widget.scriptName,
+        sysinfo: payload.sysinfo || null,
         onLog: pushLog,
       });
 
-      const result = await env.execute(payload.scriptSource);
-      const elapsed = Math.round(performance.now() - started);
+      try {
+        const result = await env.execute(payload.scriptSource);
+        const elapsed = Math.round(performance.now() - started);
 
-      if (!result || !result.widget) {
-        const msg = "Script finished without calling Script.setWidget(widget).";
-        renderError("NO WIDGET OUTPUT", msg);
-        await reportResult({ ok: false, durationMs: elapsed, error: msg });
-        return;
+        if (!result || !result.widget) {
+          const msg = "Script finished without calling Script.setWidget(widget).";
+          renderError("NO WIDGET OUTPUT", msg);
+          await reportResult({ ok: false, durationMs: elapsed, error: msg });
+          return;
+        }
+
+        renderListWidget(result.widget);
+
+        let refreshAfter = "";
+        if (result.widget.refreshAfterDate instanceof Date && !isNaN(result.widget.refreshAfterDate.getTime())) {
+          refreshAfter = result.widget.refreshAfterDate.toISOString();
+        }
+        await reportResult({
+          ok: true,
+          durationMs: elapsed,
+          refreshAfter,
+          scriptUrl: result.widget.url || "",
+        });
+      } finally {
+        if (typeof env.dispose === "function") env.dispose();
       }
-
-      renderListWidget(result.widget);
-
-      let refreshAfter = "";
-      if (result.widget.refreshAfterDate instanceof Date && !isNaN(result.widget.refreshAfterDate.getTime())) {
-        refreshAfter = result.widget.refreshAfterDate.toISOString();
-      }
-      await reportResult({
-        ok: true,
-        durationMs: elapsed,
-        refreshAfter,
-        scriptUrl: result.widget.url || "",
-      });
     } catch (err) {
       const msg = String(err && (err.stack || err.message) ? (err.message || err.stack) : err);
       renderError("SCRIPT ERROR", msg);
@@ -582,7 +631,10 @@
       const resp = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/payload`, {
         headers: { "X-Scripted-Token": token },
       });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        await drainResponse(resp);
+        return;
+      }
       const payload = await resp.json();
       isLocked = Boolean(payload.widget.locked) || Boolean(payload.settings && payload.settings.allWidgetsLocked);
       resizeLayer.classList.toggle("locked", isLocked);
@@ -599,6 +651,20 @@
     clearTimeout(highlightTimer);
     highlightTimer = setTimeout(() => highlightRing.classList.remove("pulse"), ms);
   };
+
+  if (window.chrome && window.chrome.webview && typeof window.chrome.webview.addEventListener === "function") {
+    window.chrome.webview.addEventListener("message", (event) => {
+      const data = event && event.data;
+      if (typeof data !== "string") return;
+      if (data === "host:refresh") {
+        loadAndRun();
+      } else if (data === "host:syncConfig") {
+        syncConfigOnly();
+      } else if (data.startsWith("host:highlight:")) {
+        window.__scriptedHighlight(Number(data.slice("host:highlight:".length)));
+      }
+    });
+  }
 
   loadAndRun();
 })();

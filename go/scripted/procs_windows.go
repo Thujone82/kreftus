@@ -664,6 +664,7 @@ func startVirtualDesktopWatcher(onChange func(newDesktopID string)) func() {
 		const keyNotify = 0x0010
 		const regNotifyChangeLastSet = 0x00000004
 		const waitObject0 = 0
+		const waitObject1 = 1
 
 		var hKey uintptr
 		openWatchKey := func() uintptr {
@@ -688,26 +689,35 @@ func startVirtualDesktopWatcher(onChange func(newDesktopID string)) func() {
 
 		lastID := getCurrentVirtualDesktopID()
 		handles := [2]uintptr{stopEvent, notifyEvent}
+		armed := false
 
 		for {
-			if hKey != 0 {
+			if hKey != 0 && !armed {
 				r, _, _ := procRegNotifyChangeKeyValue.Call(hKey, 0, regNotifyChangeLastSet, notifyEvent, 1)
-				if r != 0 {
+				if r == 0 {
+					armed = true
+				} else {
 					_, _, _ = procRegCloseKey.Call(hKey)
 					hKey = openWatchKey()
+					armed = false
 				}
 			}
 
-			// Wait for instant registry notification, stop signal, or 500ms safety check.
-			waitRes, _, _ := procWaitForMultipleObjects.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 500)
+			// Wait for instant registry notification, stop signal, or 2000ms safety check.
+			waitRes, _, _ := procWaitForMultipleObjects.Call(2, uintptr(unsafe.Pointer(&handles[0])), 0, 2000)
 			if waitRes == waitObject0 {
 				return
 			}
-			curID := getCurrentVirtualDesktopID()
-			if curID != "" && !strings.EqualFold(curID, lastID) {
-				lastID = curID
-				if onChange != nil {
-					onChange(curID)
+			if waitRes == waitObject1 {
+				armed = false
+			}
+			if waitRes == waitObject1 || hKey == 0 || waitRes != waitObject0 {
+				curID := getCurrentVirtualDesktopID()
+				if curID != "" && !strings.EqualFold(curID, lastID) {
+					lastID = curID
+					if onChange != nil {
+						onChange(curID)
+					}
 				}
 			}
 		}
