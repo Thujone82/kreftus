@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hexsweep</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Menu Bar -->
+    <header class="menubar" id="menubar" role="menubar">
+      <div class="menu-item" data-menu="game">
+        <button class="menu-trigger" type="button">Game</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="new-game"><span>New Game</span><kbd>F2</kbd></button>
+          <button type="button" data-action="restart-board" id="menu-restart"><span>Restart Same Board</span><kbd>R</kbd></button>
+          <button type="button" data-action="toggle-pause" id="menu-pause"><span>Pause Game</span><kbd>P</kbd></button>
+          <div class="menu-sep"></div>
+          <button type="button" data-action="quit"><span>Exit</span><kbd>Alt+F4</kbd></button>
+        </div>
+      </div>
+
+      <div class="menu-item" data-menu="difficulty">
+        <button class="menu-trigger" type="button">Difficulty</button>
+        <div class="menu-dropdown">
+          <button type="button" data-diff="beginner"><span class="check-slot" data-diff-check="beginner"></span><span>Beginner (10×9, 12)</span></button>
+          <button type="button" data-diff="intermediate"><span class="check-slot" data-diff-check="intermediate"></span><span>Intermediate (16×14, 32)</span></button>
+          <button type="button" data-diff="expert"><span class="check-slot" data-diff-check="expert"></span><span>Expert (24×20, 56)</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" data-action="open-custom"><span class="check-slot" data-diff-check="custom"></span><span>Custom…</span></button>
+        </div>
+      </div>
+
+      <div class="menu-item" data-menu="view">
+        <button class="menu-trigger" type="button">View</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="toggle-sound"><span class="check-slot" id="check-sound"></span><span>Sound Effects</span><kbd>M</kbd></button>
+          <div class="menu-volume-row">
+            <span>Volume</span>
+            <input type="range" id="volume-slider" min="0" max="100" value="70" />
+          </div>
+          <div class="menu-sep"></div>
+          <button type="button" data-action="toggle-question"><span class="check-slot" id="check-question"></span><span>Question Marks (?)</span></button>
+          <button type="button" data-action="toggle-neighbors"><span class="check-slot" id="check-neighbors"></span><span>Highlight Neighbors</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" data-action="zoom-fit"><span class="check-slot" id="check-zoom-fit"></span><span>Fit Board to Window</span><kbd>0</kbd></button>
+          <button type="button" data-action="zoom-in"><span>Zoom In</span><kbd>+</kbd></button>
+          <button type="button" data-action="zoom-out"><span>Zoom Out</span><kbd>-</kbd></button>
+        </div>
+      </div>
+
+      <div class="menu-item" data-menu="stats">
+        <button class="menu-trigger" type="button">Stats</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="open-stats"><span>View Statistics…</span></button>
+          <div class="menu-sep"></div>
+          <button type="button" data-action="reset-all-stats" class="danger-item"><span>Reset All Stats</span></button>
+        </div>
+      </div>
+
+      <div class="menu-item" data-menu="theme">
+        <button class="menu-trigger" type="button">Theme</button>
+        <div class="menu-dropdown">
+          <button type="button" data-theme-choice="dark"><span class="check-slot" data-theme-check="dark"></span><span>Dark Mode</span></button>
+          <button type="button" data-theme-choice="light"><span class="check-slot" data-theme-check="light"></span><span>Light Mode</span></button>
+          <button type="button" data-theme-choice="system"><span class="check-slot" data-theme-check="system"></span><span>Follow Windows</span></button>
+        </div>
+      </div>
+
+      <div class="menu-item" data-menu="help">
+        <button class="menu-trigger" type="button">Help</button>
+        <div class="menu-dropdown">
+          <button type="button" data-action="open-help"><span>How to Play</span><kbd>F1</kbd></button>
+          <button type="button" data-action="open-about"><span>About Hexsweep</span></button>
+        </div>
+      </div>
+    </header>
+
+    <!-- HUD Telemetry & Controls -->
+    <section class="hud-bar">
+      <div class="hud-left">
+        <button class="hud-icon-btn" id="btn-sound-toggle" type="button" title="Toggle Sound (M)" aria-label="Toggle Sound">
+          <svg id="icon-sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg id="icon-sound-off" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+        <button class="hud-icon-btn" id="btn-theme-toggle" type="button" title="Toggle Dark / Light Mode" aria-label="Toggle Theme">
+          <svg id="icon-theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg id="icon-theme-sun" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="hud-center">
+        <span class="hud-label">Mines Remaining</span>
+        <div class="led-box" title="Mines Remaining">
+          <span class="mine-badge-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="12" r="5.5" />
+              <path d="M12 2v4M12 18v4M2 12h4M18 12h4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M19.07 4.93l-2.83 2.83M7.76 16.24l-2.83 2.83" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              <circle cx="10" cy="10" r="1.4" fill="#fca5a5" />
+            </svg>
+          </span>
+          <span class="led-digits led-mines" id="hud-mines">056</span>
+        </div>
+
+        <button class="smiley-btn" id="btn-smiley" type="button" title="New Game (F2)" aria-label="New Game">
+          <svg id="smiley-svg" viewBox="0 0 40 40"></svg>
+        </button>
+
+        <div class="led-box" title="Time Elapsed">
+          <span class="timer-badge-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="13" r="8"></circle>
+              <path d="M12 9v4l2.5 1.5"></path>
+              <path d="M9 2h6"></path>
+            </svg>
+          </span>
+          <span class="led-digits led-timer" id="hud-timer">00:00</span>
+        </div>
+        <span class="hud-label">Time Elapsed</span>
+      </div>
+
+      <div class="hud-right">
+        <div class="diff-pills" role="group" aria-label="Difficulty">
+          <button type="button" class="diff-pill" data-diff="beginner">Beginner</button>
+          <button type="button" class="diff-pill" data-diff="intermediate">Intermediate</button>
+          <button type="button" class="diff-pill" data-diff="expert">Expert</button>
+          <button type="button" class="diff-pill" data-action="open-custom" data-diff="custom">Custom</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Hexagonal Board Viewport -->
+    <main class="board-viewport" id="board-viewport">
+      <canvas id="hex-canvas"></canvas>
+
+      <div class="pause-veil hidden" id="pause-veil">
+        <div class="pause-card">
+          <h2>Game Paused</h2>
+          <p>Timer is paused and the board is hidden.</p>
+          <button type="button" class="btn-primary" id="btn-resume">Resume Game</button>
+        </div>
+      </div>
+
+      <div class="result-banner hidden" id="result-banner">
+        <div class="result-badge" id="result-badge">VICTORY</div>
+        <div class="result-text">
+          <strong id="result-title">Hexfield Cleared!</strong>
+          <span id="result-sub">Time: 01:24</span>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="btn-primary" id="btn-banner-new">Play Again</button>
+          <button type="button" class="btn-ghost" id="btn-banner-dismiss">Inspect</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Status Bar -->
+    <footer class="statusbar" id="statusbar">
+      <span id="status-text">Hexagonal Grid · 6 Neighbors per Cell · Expert 24×20 · Flags: 0/56</span>
+      <span class="status-sep">·</span>
+      <button type="button" class="status-zoom-btn" id="status-zoom" title="Click to Fit Board to Window">Zoom: 100%</button>
+    </footer>
+  </div>
+
+  <!-- Custom Difficulty Modal -->
+  <div class="modal-backdrop hidden" id="modal-custom">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Custom Hexfield</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-custom">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label for="custom-cols">Columns <span class="hint">(6 – 40)</span></label>
+          <input type="number" id="custom-cols" min="6" max="40" value="20" />
+        </div>
+        <div class="form-row">
+          <label for="custom-rows">Rows <span class="hint">(6 – 30)</span></label>
+          <input type="number" id="custom-rows" min="6" max="30" value="16" />
+        </div>
+        <div class="form-row">
+          <label for="custom-mines">Mines <span class="hint" id="custom-mines-hint">(1 – 312)</span></label>
+          <input type="number" id="custom-mines" min="1" max="312" value="48" />
+        </div>
+        <div class="density-pill" id="custom-density">Density: 15.0% (320 cells)</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-ghost" data-close-modal="modal-custom">Cancel</button>
+        <button type="button" class="btn-primary" id="btn-custom-start">Start Custom Game</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Statistics Modal -->
+  <div class="modal-backdrop hidden" id="modal-stats">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Statistics &amp; Best Times</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-stats">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="stats-grid" id="stats-grid"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-danger" id="btn-stats-reset">Reset All Stats</button>
+        <button type="button" class="btn-primary" data-close-modal="modal-stats">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- How to Play Modal -->
+  <div class="modal-backdrop hidden" id="modal-help">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>How to Play Hexsweep</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-help">&times;</button>
+      </div>
+      <div class="modal-body help-body">
+        <p>Every interior hexagon has <strong>6 neighbors</strong> instead of 8. Revealed numbers show how many mines lie in those 6 adjacent hexes.</p>
+        <ul class="help-list">
+          <li><strong>Left Click</strong> — Reveal a tile (your first click is always safe).</li>
+          <li><strong>Right Click</strong> — Flag / unflag a suspected mine.</li>
+          <li><strong>Chord (Middle Click, Left+Right Click, or Click Satisfied Number)</strong> — When adjacent flags match a cell's number, reveal all remaining neighbors at once.</li>
+          <li><strong>Scroll Wheel / + / - / 0</strong> — Zoom the board; drag to pan when zoomed in.</li>
+          <li><strong>Shortcuts</strong> — <code>F2</code> New Game, <code>R</code> Restart Board, <code>P</code> Pause, <code>M</code> Mute.</li>
+        </ul>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-primary" data-close-modal="modal-help">Got It</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- About Modal -->
+  <div class="modal-backdrop hidden" id="modal-about">
+    <div class="modal-card about-card">
+      <div class="modal-head">
+        <h3>About Hexsweep</h3>
+        <button type="button" class="modal-close" data-close-modal="modal-about">&times;</button>
+      </div>
+      <div class="modal-body about-body">
+        <img src="/icon.png" alt="Hexsweep icon" class="about-icon" />
+        <h2>Hexsweep</h2>
+        <div class="about-ver" id="about-version">Version 0.1.0</div>
+        <p class="about-desc">Modern hexagonal Minesweeper desktop app built with Go &amp; Edge WebView2.</p>
+        <div class="about-meta" id="about-meta"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-primary" data-close-modal="modal-about">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
