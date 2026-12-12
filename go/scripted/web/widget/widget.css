@@ -6,6 +6,10 @@
   -webkit-user-select: none;
 }
 
+.hidden {
+  display: none !important;
+}
+
 html, body {
   width: 100%;
   height: 100%;
@@ -227,6 +231,11 @@ body:hover .grip-hint {
   box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.25);
 }
 
+#highlight-ring.snap {
+  border-color: rgba(56, 189, 248, 0.85);
+  box-shadow: inset 0 0 12px rgba(56, 189, 248, 0.35);
+}
+
 /* Interactive elements */
 [data-url] {
   cursor: pointer;
@@ -264,12 +273,13 @@ body:hover .grip-hint {
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
   opacity: 0;
-  pointer-events: auto;
+  pointer-events: none;
   transition: opacity 0.22s ease;
 }
 
 #stack-indicator.visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 #stack-indicator.vertical {

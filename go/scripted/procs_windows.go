@@ -136,6 +136,7 @@ const (
 	wmSizing            = 0x0214
 	wmMoving            = 0x0216
 	wmPowerBroadcast    = 0x0218
+	wmEnterSizeMove     = 0x0231
 	wmExitSizeMove      = 0x0232
 	wmDropFiles         = 0x0233
 	wmHotKey            = 0x0312

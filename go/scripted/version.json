@@ -1,9 +1,9 @@
 {
-  "version": "1.2.0",
-  "buildTime": "2026-12-12T16:01:39Z",
-  "commit": "d0efa82850de6d175f1c47528b1834f16a3ee919",
+  "version": "1.2.1",
+  "buildTime": "2026-12-12T20:30:55Z",
+  "commit": "6b68f61533b55a733a7804d7b8c20e1b40d9ee4f",
   "sha256": {
-    "amd64": "f22333373cab5d929a3d9cf99927f32e6cb05204e3496f1879a1871e1f70b097",
-    "386": "d125919dd84f4369f66f89b47b9a36e20ed0a0f47a924ee341bc21eb620e4b51"
+    "amd64": "9b154a8bf72346f7e3eb5ec6fda8d940761883f65a4493d9f6a48dcb9017380b",
+    "386": "8df1cc5760933b71bfb3f8a2589aec07361feb569aeff98a155d7b5bed222748"
   }
 }

@@ -36,16 +36,23 @@ const (
 )
 
 type widgetWindow struct {
-	id             string
-	host           *winHost
-	hwnd           uintptr
-	chromium       *edge.Chromium
-	cfg            WidgetConfig
-	ready          bool
-	surfaced       bool
-	peeked         bool
-	pendingRefresh bool
-	surfaceGen     uint64
+	id                string
+	host              *winHost
+	hwnd              uintptr
+	chromium          *edge.Chromium
+	cfg               WidgetConfig
+	ready             bool
+	surfaced          bool
+	peeked            bool
+	lastEffectiveLock bool
+	pendingRefresh    bool
+	surfaceGen        uint64
+
+	dragActive       bool
+	dragOriginCursor winPoint
+	dragOriginRect   winRect
+	dragSiblings     []RectI
+	dragSnapped      bool
 }
 
 func releaseCOM(ptr unsafe.Pointer) {
@@ -170,7 +177,17 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 	if ww.chromium != nil {
 		_ = ww.chromium.Show()
 		ww.chromium.Resize()
-		if prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio || stackConfigChanged(prevCfg.Stack, w.Stack) {
+		effLocked := ww.isLocked()
+		lockChanged := effLocked != ww.lastEffectiveLock
+		if lockChanged {
+			ww.lastEffectiveLock = effLocked
+			if effLocked {
+				ww.sendWebMessage("host:locked:1")
+			} else {
+				ww.sendWebMessage("host:locked:0")
+			}
+		}
+		if lockChanged || prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio || stackConfigChanged(prevCfg.Stack, w.Stack) {
 			ww.notifyConfigUpdated()
 		}
 		if ww.pendingRefresh {
@@ -242,6 +259,7 @@ func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
 		hwnd: hwnd,
 		cfg:  w,
 	}
+	ww.lastEffectiveLock = ww.isLocked()
 
 	widgetWndMu.Lock()
 	widgetWndMap[hwnd] = ww
@@ -639,6 +657,35 @@ func (ww *widgetWindow) handleContextCommand(cmd uint32, cfg WidgetConfig) {
 	}
 }
 
+func (ww *widgetWindow) collectVisibleSiblings() []RectI {
+	var others []RectI
+	for id, other := range ww.host.widgets {
+		if id == ww.id || other.hwnd == 0 || !ww.host.shouldShowWidgetOnCurrentDesktop(other.cfg) {
+			continue
+		}
+		var orc winRect
+		_, _, _ = procGetWindowRect.Call(other.hwnd, uintptr(unsafe.Pointer(&orc)))
+		ow := int(orc.Right - orc.Left)
+		oh := int(orc.Bottom - orc.Top)
+		if ow > 0 && oh > 0 {
+			others = append(others, RectI{X: int(orc.Left), Y: int(orc.Top), W: ow, H: oh})
+		}
+	}
+	return others
+}
+
+func (ww *widgetWindow) beginMoveSession() {
+	var pt winPoint
+	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	var rc winRect
+	_, _, _ = procGetWindowRect.Call(ww.hwnd, uintptr(unsafe.Pointer(&rc)))
+	ww.dragActive = true
+	ww.dragOriginCursor = pt
+	ww.dragOriginRect = rc
+	ww.dragSiblings = ww.collectVisibleSiblings()
+	ww.dragSnapped = false
+}
+
 func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	widgetWndMu.RLock()
 	ww := widgetWndMap[hwnd]
@@ -653,13 +700,56 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			}
 			return 0
 
+		case wmEnterSizeMove:
+			ww.beginMoveSession()
+			return 0
+
 		case wmMoving:
-			// Let Windows track the mouse 1:1 with zero drift during drag;
-			// optional grid snapping is applied symmetrically on WM_EXITSIZEMOVE.
+			// Cursor-anchored zero-drift live magnetic & grid snapping during drag.
+			rc := (*winRect)(unsafe.Pointer(lp))
+			if !ww.dragActive {
+				ww.beginMoveSession()
+			}
+			w := int(rc.Right - rc.Left)
+			h := int(rc.Bottom - rc.Top)
+			var curPt winPoint
+			_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&curPt)))
+			rawX := int(ww.dragOriginRect.Left) + int(curPt.X-ww.dragOriginCursor.X)
+			rawY := int(ww.dragOriginRect.Top) + int(curPt.Y-ww.dragOriginCursor.Y)
+
+			finalX, finalY := rawX, rawY
+			isMagSnap := false
+			settings := ww.host.ctrl.store.GetSettings()
+			if !isShiftPressed() && (settings.MagneticSnap || settings.SnapGrid > 0) {
+				ax, ay, aw, ah := getActiveMonitorWorkArea(0)
+				var magX, magY bool
+				finalX, finalY, magX, magY = computeMagneticSnapDetailed(
+					RectI{X: rawX, Y: rawY, W: w, H: h},
+					ww.dragSiblings,
+					RectI{X: ax, Y: ay, W: aw, H: ah},
+					settings.SnapGrid,
+					settings.MagneticSnap,
+					18,
+				)
+				isMagSnap = magX || magY
+			}
+			rc.Left = int32(finalX)
+			rc.Top = int32(finalY)
+			rc.Right = int32(finalX + w)
+			rc.Bottom = int32(finalY + h)
+
+			if isMagSnap != ww.dragSnapped {
+				ww.dragSnapped = isMagSnap
+				if isMagSnap {
+					ww.sendWebMessage("host:snap:1")
+				} else {
+					ww.sendWebMessage("host:snap:0")
+				}
+			}
 			if ww.chromium != nil {
 				_ = ww.chromium.NotifyParentWindowPositionChanged()
 			}
-			return 0
+			return 1
 
 		case wmMove:
 			if ww.chromium != nil {
@@ -668,6 +758,7 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 
 		case wmSizing:
+			ww.dragActive = false
 			rc := (*winRect)(unsafe.Pointer(lp))
 			constrainWidgetSizing(rc, wp, ww.cfg)
 			return 1
@@ -680,27 +771,27 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 
 		case wmExitSizeMove:
+			wasMove := ww.dragActive
+			wasSnapped := ww.dragSnapped
+			siblings := ww.dragSiblings
+			ww.dragActive = false
+			ww.dragSiblings = nil
+			ww.dragSnapped = false
+			if wasSnapped {
+				ww.sendWebMessage("host:snap:0")
+			}
+
 			var rc winRect
 			_, _, _ = procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 			x, y := int(rc.Left), int(rc.Top)
 			w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
 			settings := ww.host.ctrl.store.GetSettings()
-			if !isShiftPressed() && (x != ww.cfg.X || y != ww.cfg.Y) && w == ww.cfg.Width && h == ww.cfg.Height {
-				var others []RectI
-				for id, other := range ww.host.widgets {
-					if id == ww.id || other.hwnd == 0 || !ww.host.shouldShowWidgetOnCurrentDesktop(other.cfg) {
-						continue
-					}
-					var orc winRect
-					_, _, _ = procGetWindowRect.Call(other.hwnd, uintptr(unsafe.Pointer(&orc)))
-					ow := int(orc.Right - orc.Left)
-					oh := int(orc.Bottom - orc.Top)
-					if ow > 0 && oh > 0 {
-						others = append(others, RectI{X: int(orc.Left), Y: int(orc.Top), W: ow, H: oh})
-					}
+			if wasMove && !isShiftPressed() && w == ww.cfg.Width && h == ww.cfg.Height && (settings.MagneticSnap || settings.SnapGrid > 0) {
+				if siblings == nil {
+					siblings = ww.collectVisibleSiblings()
 				}
-				ax, ay, aw, ah := getActiveMonitorWorkArea(hwnd)
-				snappedX, snappedY := computeMagneticSnap(RectI{X: x, Y: y, W: w, H: h}, others, RectI{X: ax, Y: ay, W: aw, H: ah}, settings.SnapGrid, settings.MagneticSnap, 12)
+				ax, ay, aw, ah := getActiveMonitorWorkArea(0)
+				snappedX, snappedY := computeMagneticSnap(RectI{X: x, Y: y, W: w, H: h}, siblings, RectI{X: ax, Y: ay, W: aw, H: ah}, settings.SnapGrid, settings.MagneticSnap, 18)
 				if snappedX != x || snappedY != y {
 					x, y = snappedX, snappedY
 					_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)

@@ -18,16 +18,22 @@ func (r RectI) CenterY() int { return r.Y + r.H/2 }
 // computeMagneticSnap aligns a moving window to sibling widget edges/gutters/centers
 // and monitor work area margins within threshold, falling back to grid rounding per axis.
 func computeMagneticSnap(moving RectI, others []RectI, workArea RectI, grid int, magnetic bool, threshold int) (int, int) {
+	x, y, _, _ := computeMagneticSnapDetailed(moving, others, workArea, grid, magnetic, threshold)
+	return x, y
+}
+
+// computeMagneticSnapDetailed works like computeMagneticSnap and also reports whether
+// X and Y magnetically snapped to a sibling widget or monitor margin target.
+func computeMagneticSnapDetailed(moving RectI, others []RectI, workArea RectI, grid int, magnetic bool, threshold int) (outX, outY int, magX, magY bool) {
 	if threshold <= 0 {
-		threshold = 12
+		threshold = 18
 	}
 	const (
 		gutter       = 12
 		screenMargin = 16
 	)
 
-	outX, outY := moving.X, moving.Y
-	snappedX, snappedY := false, false
+	outX, outY = moving.X, moving.Y
 
 	if magnetic {
 		bestDX := threshold + 1
@@ -42,7 +48,7 @@ func computeMagneticSnap(moving RectI, others []RectI, workArea RectI, grid int,
 			if absD <= threshold && absD < bestDX {
 				bestDX = absD
 				outX = targetX
-				snappedX = true
+				magX = true
 			}
 		}
 		considerY := func(targetY int) {
@@ -54,7 +60,7 @@ func computeMagneticSnap(moving RectI, others []RectI, workArea RectI, grid int,
 			if absD <= threshold && absD < bestDY {
 				bestDY = absD
 				outY = targetY
-				snappedY = true
+				magY = true
 			}
 		}
 
@@ -94,12 +100,12 @@ func computeMagneticSnap(moving RectI, others []RectI, workArea RectI, grid int,
 	}
 
 	if grid > 0 {
-		if !snappedX {
+		if !magX {
 			outX = int(math.Round(float64(moving.X)/float64(grid))) * grid
 		}
-		if !snappedY {
+		if !magY {
 			outY = int(math.Round(float64(moving.Y)/float64(grid))) * grid
 		}
 	}
-	return outX, outY
+	return outX, outY, magX, magY
 }

@@ -1392,6 +1392,11 @@
       refreshSingleCard(data.slice("host:refreshCard:".length));
     } else if (data === "host:syncConfig") {
       syncConfigOnly();
+    } else if (data === "host:locked:1" || data === "host:locked:0") {
+      if (!isPreview) {
+        isLocked = data === "host:locked:1";
+        resizeLayer.classList.toggle("locked", isLocked);
+      }
     } else if (data === "host:stack:next") {
       stepCard(1, true);
     } else if (data === "host:stack:prev") {
@@ -1405,6 +1410,8 @@
       highlightRing.classList.add("peek");
     } else if (data === "host:peek:off") {
       highlightRing.classList.remove("peek");
+    } else if (data === "host:snap:1" || data === "host:snap:0") {
+      highlightRing.classList.toggle("snap", data === "host:snap:1");
     } else if (data.startsWith("host:highlight:")) {
       window.__scriptedHighlight(Number(data.slice("host:highlight:".length)));
     }

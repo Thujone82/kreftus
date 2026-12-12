@@ -739,7 +739,7 @@
     renderProfiles();
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.2.0"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.2.1"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);
@@ -1160,7 +1160,7 @@
     await fetchState();
   });
 
-  $("btn-save-settings").addEventListener("click", async () => {
+  async function persistSettingsFromForm(toastMsg) {
     const next = Object.assign({}, state.settings, {
       theme: $("set-theme").value,
       snapGrid: parseInt($("set-snap").value, 10) || 0,
@@ -1172,12 +1172,22 @@
     try {
       await api("/api/settings", { method: "POST", body: next });
       await fetchState();
-      showToast("Settings saved");
+      if (toastMsg) showToast(toastMsg);
     } catch (err) {
       await fetchState();
       showToast(`Settings warning: ${err.message}`);
     }
+  }
+
+  $("set-magnetic-snap").addEventListener("change", () => {
+    persistSettingsFromForm($("set-magnetic-snap").checked ? "Magnetic alignment snap enabled" : "Magnetic alignment snap disabled");
   });
+
+  $("set-snap").addEventListener("change", () => {
+    persistSettingsFromForm("Desktop grid snap updated");
+  });
+
+  $("btn-save-settings").addEventListener("click", () => persistSettingsFromForm("Settings saved"));
 
   $("btn-save-profile").addEventListener("click", async () => {
     const name = $("profile-new-name").value.trim();

@@ -31,4 +31,13 @@ func TestComputeMagneticSnap(t *testing.T) {
 	if ox != moving.X || oy != moving.Y {
 		t.Fatalf("expected no snap when magnetic=false and grid=0, got (%d, %d)", ox, oy)
 	}
+
+	// Detailed reporting + 18px threshold + non-zero multi-monitor workArea
+	secondMonitor := RectI{X: 1920, Y: 0, W: 2560, H: 1400}
+	sib2 := RectI{X: 2000, Y: 200, W: 360, H: 169}
+	moving2 := RectI{X: 2000 + 14, Y: 200 + 169 + 12 + 16, W: 360, H: 169} // within 18px of left align & 12px gutter
+	sx, sy, magX, magY := computeMagneticSnapDetailed(moving2, []RectI{sib2}, secondMonitor, 0, true, 18)
+	if sx != 2000 || sy != 200+169+12 || !magX || !magY {
+		t.Fatalf("expected snap to (2000, 381) with magX=true magY=true, got (%d, %d) mag=(%v, %v)", sx, sy, magX, magY)
+	}
 }
