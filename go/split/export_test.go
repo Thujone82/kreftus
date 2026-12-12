@@ -67,9 +67,15 @@ func TestProbeAndLosslessExportSplitAndJoin(t *testing.T) {
 	if len(splitRes.Files) != 2 {
 		t.Fatalf("split file count = %d, want 2", len(splitRes.Files))
 	}
+	if splitRes.SourceDur <= 0 || splitRes.SourceBytes <= 0 || len(splitRes.Segments) != 3 {
+		t.Fatalf("expected split job metadata, got dur=%.2f bytes=%d segs=%d", splitRes.SourceDur, splitRes.SourceBytes, len(splitRes.Segments))
+	}
 	for _, f := range splitRes.Files {
 		if f.Dur < 1.7 || f.Dur > 2.3 {
 			t.Fatalf("split clip %s duration = %.2fs, expected ~2.0s", f.Name, f.Dur)
+		}
+		if f.SegEnd <= f.SegStart {
+			t.Fatalf("split clip %s missing segment range [%.2f..%.2f]", f.Name, f.SegStart, f.SegEnd)
 		}
 	}
 
@@ -81,6 +87,9 @@ func TestProbeAndLosslessExportSplitAndJoin(t *testing.T) {
 	}
 	if len(joinRes.Files) != 1 {
 		t.Fatalf("join file count = %d, want 1", len(joinRes.Files))
+	}
+	if joinRes.SourceDur <= 0 || joinRes.SourceBytes <= 0 || len(joinRes.Segments) != 3 {
+		t.Fatalf("expected join job metadata, got dur=%.2f bytes=%d segs=%d", joinRes.SourceDur, joinRes.SourceBytes, len(joinRes.Segments))
 	}
 	if joinRes.Files[0].Dur < 3.6 || joinRes.Files[0].Dur > 4.4 {
 		t.Fatalf("joined clip duration = %.2fs, expected ~4.0s", joinRes.Files[0].Dur)

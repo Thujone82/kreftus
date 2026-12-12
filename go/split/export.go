@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // ExportProgress reports live export status to GUI or CLI callers.
@@ -25,19 +27,24 @@ type ExportProgress struct {
 
 // ExportOutputFile describes a single generated output file.
 type ExportOutputFile struct {
-	Index  int     `json:"index"`
-	Name   string  `json:"name"`
-	Path   string  `json:"path"`
-	Bytes  int64   `json:"bytes"`
-	Dur    float64 `json:"dur"`
-	Frames int     `json:"frames"`
+	Index    int     `json:"index"`
+	Name     string  `json:"name"`
+	Path     string  `json:"path"`
+	Bytes    int64   `json:"bytes"`
+	Dur      float64 `json:"dur"`
+	Frames   int     `json:"frames"`
+	SegStart float64 `json:"segStart,omitempty"`
+	SegEnd   float64 `json:"segEnd,omitempty"`
 }
 
 // ExportResult summarizes a completed export run.
 type ExportResult struct {
-	Mode       string             `json:"mode"`
-	Files      []ExportOutputFile `json:"files"`
-	TotalBytes int64              `json:"totalBytes"`
+	Mode        string             `json:"mode"`
+	Files       []ExportOutputFile `json:"files"`
+	TotalBytes  int64              `json:"totalBytes"`
+	SourceDur   float64            `json:"sourceDur,omitempty"`
+	SourceBytes int64              `json:"sourceBytes,omitempty"`
+	Segments    []Segment          `json:"segments,omitempty"`
 }
 
 type ProgressFunc func(ExportProgress)
@@ -65,19 +72,16 @@ func moveReplace(src, dst string) error {
 }
 
 // sliceSegmentLossless copies [startSec, endSec] via ffmpeg -c copy with keyframe-safe seek bounds.
-func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaInfo, startSec, endSec float64, outPath string) error {
+func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaInfo, startSec, endSec float64, outPath string, faststart bool) error {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
 
+	kfs := media.Keyframes
 	actualStart := 0.0
 	if startSec > 0.001 {
 		nextKf := endSec
-		for _, kf := range media.Keyframes {
-			if kf > startSec+0.0005 {
-				if kf < nextKf {
-					nextKf = kf
-				}
-				break
-			}
+		idx := sort.Search(len(kfs), func(i int) bool { return kfs[i] > startSec+0.0005 })
+		if idx < len(kfs) && kfs[idx] < nextKf {
+			nextKf = kfs[idx]
 		}
 		epsStart := math.Min(0.002, 0.2*math.Max(0.0, nextKf-startSec))
 		seekAt := startSec + epsStart
@@ -89,12 +93,9 @@ func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaIn
 
 	if endSec < media.DurationSec-0.005 {
 		prevKf := actualStart
-		for _, kf := range media.Keyframes {
-			if kf < endSec-0.0005 {
-				prevKf = kf
-			} else {
-				break
-			}
+		idx := sort.Search(len(kfs), func(i int) bool { return kfs[i] >= endSec-0.0005 })
+		if idx > 0 && kfs[idx-1] > prevKf {
+			prevKf = kfs[idx-1]
 		}
 		epsEnd := math.Min(0.002, 0.2*math.Max(0.0, endSec-prevKf))
 		dur := (endSec - epsEnd) - actualStart
@@ -110,7 +111,7 @@ func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaIn
 		"-map", "0:a?",
 		"-avoid_negative_ts", "make_zero",
 	)
-	if isMP4Family(outPath) {
+	if faststart && isMP4Family(outPath) {
 		args = append(args, "-movflags", "+faststart")
 	}
 	args = append(args, outPath)
@@ -160,51 +161,237 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 	}()
 
 	res := &ExportResult{
-		Mode:  "split",
-		Files: make([]ExportOutputFile, 0, len(kept)),
+		Mode:        "split",
+		Files:       make([]ExportOutputFile, len(kept)),
+		SourceDur:   proj.Media.DurationSec,
+		SourceBytes: proj.Media.FileSize,
+		Segments:    proj.Segments(),
 	}
 
-	for i, seg := range kept {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		dstPath := targetPaths[i]
+	if len(kept) == 1 {
+		seg := kept[0]
+		dstPath := targetPaths[0]
 		dstDir := filepath.Dir(dstPath)
 		dstExt := filepath.Ext(dstPath)
 		if err := os.MkdirAll(dstDir, 0o755); err != nil {
 			return nil, err
 		}
-		tmpPath := filepath.Join(dstDir, fmt.Sprintf("__split_tmp_%s_%02d%s", tag, i+1, dstExt))
+		tmpPath := filepath.Join(dstDir, fmt.Sprintf("__split_tmp_%s_%02d%s", tag, 1, dstExt))
 		tempFiles = append(tempFiles, tmpPath)
-
 		if onProgress != nil {
 			onProgress(ExportProgress{
-				Current: i + 1,
-				Total:   len(kept),
+				Current: 1,
+				Total:   1,
 				Label:   filepath.Base(dstPath),
-				Phase:   fmt.Sprintf("Writing segment %d of %d...", i+1, len(kept)),
+				Phase:   "Writing segment 1 of 1...",
 			})
 		}
-
-		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath); err != nil {
+		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true); err != nil {
 			return nil, err
 		}
 		if err := moveReplace(tmpPath, dstPath); err != nil {
 			return nil, fmt.Errorf("failed to write %s: %w", filepath.Base(dstPath), err)
 		}
-
 		probe := ProbeOutputSegment(ctx, tools.FFprobePath, dstPath, proj.Media.FPS)
-		res.TotalBytes += probe.Bytes
-		res.Files = append(res.Files, ExportOutputFile{
-			Index:  i + 1,
-			Name:   filepath.Base(dstPath),
-			Path:   dstPath,
-			Bytes:  probe.Bytes,
-			Dur:    probe.Dur,
-			Frames: probe.Frames,
-		})
+		res.TotalBytes = probe.Bytes
+		res.Files[0] = ExportOutputFile{
+			Index:    1,
+			Name:     filepath.Base(dstPath),
+			Path:     dstPath,
+			Bytes:    probe.Bytes,
+			Dur:      probe.Dur,
+			Frames:   probe.Frames,
+			SegStart: seg.Start,
+			SegEnd:   seg.End,
+		}
+		return res, nil
+	}
+
+	tmpPaths := make([]string, len(kept))
+	for i, dstPath := range targetPaths {
+		dstDir := filepath.Dir(dstPath)
+		if err := os.MkdirAll(dstDir, 0o755); err != nil {
+			return nil, err
+		}
+		tmpPath := filepath.Join(dstDir, fmt.Sprintf("__split_tmp_%s_%02d%s", tag, i+1, filepath.Ext(dstPath)))
+		tmpPaths[i] = tmpPath
+		tempFiles = append(tempFiles, tmpPath)
+	}
+
+	splitCtx, cancelSplit := context.WithCancel(ctx)
+	defer cancelSplit()
+	maxPar := 3
+	if len(kept) < maxPar {
+		maxPar = len(kept)
+	}
+	sem := make(chan struct{}, maxPar)
+	var doneCount atomic.Int32
+	var errMu sync.Mutex
+	var firstErr error
+	var wg sync.WaitGroup
+
+	for i, seg := range kept {
+		wg.Add(1)
+		go func(idx int, seg Segment) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-splitCtx.Done():
+				return
+			}
+			dstPath := targetPaths[idx]
+			tmpPath := tmpPaths[idx]
+			if err := sliceSegmentLossless(splitCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+					cancelSplit()
+				}
+				errMu.Unlock()
+				return
+			}
+			if err := moveReplace(tmpPath, dstPath); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("failed to write %s: %w", filepath.Base(dstPath), err)
+					cancelSplit()
+				}
+				errMu.Unlock()
+				return
+			}
+			probe := ProbeOutputSegment(splitCtx, tools.FFprobePath, dstPath, proj.Media.FPS)
+			res.Files[idx] = ExportOutputFile{
+				Index:    idx + 1,
+				Name:     filepath.Base(dstPath),
+				Path:     dstPath,
+				Bytes:    probe.Bytes,
+				Dur:      probe.Dur,
+				Frames:   probe.Frames,
+				SegStart: seg.Start,
+				SegEnd:   seg.End,
+			}
+			if onProgress != nil {
+				cur := int(doneCount.Add(1))
+				onProgress(ExportProgress{
+					Current: cur,
+					Total:   len(kept),
+					Label:   filepath.Base(dstPath),
+					Phase:   fmt.Sprintf("Wrote segment %d of %d...", cur, len(kept)),
+				})
+			}
+		}(i, seg)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for _, f := range res.Files {
+		res.TotalBytes += f.Bytes
 	}
 	return res, nil
+}
+
+func joinSegmentsSinglePass(
+	ctx context.Context,
+	tools ToolStatus,
+	media *MediaInfo,
+	kept []Segment,
+	listPath string,
+	tmpFinal string,
+	targetPath string,
+	onProgress ProgressFunc,
+) bool {
+	if media == nil || len(kept) < 2 || media.StartTimeSec > 0.001 {
+		return false
+	}
+
+	kfs := media.Keyframes
+	escapedSrc := strings.ReplaceAll(media.FilePath, "'", `'\''`)
+	var listBuf strings.Builder
+	listBuf.WriteString("ffconcat version 1.0\r\n")
+
+	expectedDur := 0.0
+	for _, seg := range kept {
+		expectedDur += math.Max(0, seg.End-seg.Start)
+		listBuf.WriteString("file '")
+		listBuf.WriteString(escapedSrc)
+		listBuf.WriteString("'\r\n")
+
+		actualStart := 0.0
+		if seg.Start > 0.001 {
+			nextKf := seg.End
+			idx := sort.Search(len(kfs), func(i int) bool { return kfs[i] > seg.Start+0.0005 })
+			if idx < len(kfs) && kfs[idx] < nextKf {
+				nextKf = kfs[idx]
+			}
+			epsStart := math.Min(0.002, 0.2*math.Max(0.0, nextKf-seg.Start))
+			actualStart = seg.Start
+			listBuf.WriteString("inpoint ")
+			listBuf.WriteString(formatFFmpegSec(seg.Start + epsStart))
+			listBuf.WriteString("\r\n")
+		}
+		if seg.End < media.DurationSec-0.005 {
+			prevKf := actualStart
+			idx := sort.Search(len(kfs), func(i int) bool { return kfs[i] >= seg.End-0.0005 })
+			if idx > 0 && kfs[idx-1] > prevKf {
+				prevKf = kfs[idx-1]
+			}
+			epsEnd := math.Min(0.002, 0.2*math.Max(0.0, seg.End-prevKf))
+			outAt := seg.End - epsEnd
+			if outAt > actualStart+0.01 {
+				listBuf.WriteString("outpoint ")
+				listBuf.WriteString(formatFFmpegSec(outAt))
+				listBuf.WriteString("\r\n")
+			}
+		}
+	}
+
+	if err := os.WriteFile(listPath, []byte(listBuf.String()), 0o644); err != nil {
+		return false
+	}
+
+	if onProgress != nil {
+		onProgress(ExportProgress{
+			Current: 1,
+			Total:   1,
+			Label:   filepath.Base(targetPath),
+			Phase:   fmt.Sprintf("Joining %d segments in single pass (-c copy)...", len(kept)),
+		})
+	}
+
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "concat", "-safe", "0",
+		"-i", listPath,
+		"-c", "copy",
+		"-map", "0:v:0",
+		"-map", "0:a?",
+		"-avoid_negative_ts", "make_zero",
+	}
+	if isMP4Family(targetPath) {
+		args = append(args, "-movflags", "+faststart")
+	}
+	args = append(args, tmpFinal)
+
+	cmd := exec.CommandContext(ctx, tools.FFmpegPath, args...)
+	hideSubprocessWindow(cmd)
+	if err := cmd.Run(); err != nil {
+		return false
+	}
+	st, err := os.Stat(tmpFinal)
+	if err != nil || st.Size() == 0 {
+		return false
+	}
+	probe := ProbeOutputSegment(ctx, tools.FFprobePath, tmpFinal, media.FPS)
+	tol := math.Max(1.5, expectedDur*0.15)
+	if probe.Dur <= 0 || math.Abs(probe.Dur-expectedDur) > tol {
+		return false
+	}
+	return true
 }
 
 // ExportJoin exports all kept segments joined losslessly into one file at targetPath (`_edit`).
@@ -246,82 +433,124 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 				Phase:   "Copying kept segment (-c copy)...",
 			})
 		}
-		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, kept[0].Start, kept[0].End, tmpFinal); err != nil {
+		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, kept[0].Start, kept[0].End, tmpFinal, true); err != nil {
 			return nil, err
 		}
 	} else {
-		totalSteps := len(kept) + 1
-		partPaths := make([]string, 0, len(kept))
-		for i, seg := range kept {
+		listPath := filepath.Join(dstDir, fmt.Sprintf("__join_tmp_%s_list.txt", tag))
+		tempFiles = append(tempFiles, listPath)
+
+		if ok := joinSegmentsSinglePass(ctx, tools, proj.Media, kept, listPath, tmpFinal, targetPath, onProgress); !ok {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			partPath := filepath.Join(dstDir, fmt.Sprintf("__join_tmp_%s_part%02d%s", tag, i+1, dstExt))
-			tempFiles = append(tempFiles, partPath)
-			partPaths = append(partPaths, partPath)
+			_ = os.Remove(tmpFinal)
+
+			totalSteps := len(kept) + 1
+			partPaths := make([]string, len(kept))
+			for i := range kept {
+				pp := filepath.Join(dstDir, fmt.Sprintf("__join_tmp_%s_part%02d%s", tag, i+1, dstExt))
+				tempFiles = append(tempFiles, pp)
+				partPaths[i] = pp
+			}
+
+			sliceCtx, cancelSlices := context.WithCancel(ctx)
+			maxPar := 3
+			if len(kept) < maxPar {
+				maxPar = len(kept)
+			}
+			sem := make(chan struct{}, maxPar)
+			var doneParts atomic.Int32
+			var errMu sync.Mutex
+			var firstErr error
+			var wg sync.WaitGroup
+			for i, seg := range kept {
+				wg.Add(1)
+				go func(idx int, seg Segment) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-sliceCtx.Done():
+						return
+					}
+					if err := sliceSegmentLossless(sliceCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, partPaths[idx], false); err != nil {
+						errMu.Lock()
+						if firstErr == nil {
+							firstErr = err
+							cancelSlices()
+						}
+						errMu.Unlock()
+						return
+					}
+					if onProgress != nil {
+						cur := int(doneParts.Add(1))
+						onProgress(ExportProgress{
+							Current: cur,
+							Total:   totalSteps,
+							Label:   filepath.Base(targetPath),
+							Phase:   fmt.Sprintf("Extracted kept part %d of %d...", cur, len(kept)),
+						})
+					}
+				}(i, seg)
+			}
+			wg.Wait()
+			cancelSlices()
+			if firstErr != nil {
+				return nil, firstErr
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+
+			var listBuf strings.Builder
+			listBuf.WriteString("ffconcat version 1.0\r\n")
+			for _, pp := range partPaths {
+				escaped := strings.ReplaceAll(pp, "'", `'\''`)
+				listBuf.WriteString("file '")
+				listBuf.WriteString(escaped)
+				listBuf.WriteString("'\r\n")
+			}
+			if err := os.WriteFile(listPath, []byte(listBuf.String()), 0o644); err != nil {
+				return nil, err
+			}
 
 			if onProgress != nil {
 				onProgress(ExportProgress{
-					Current: i + 1,
+					Current: totalSteps,
 					Total:   totalSteps,
 					Label:   filepath.Base(targetPath),
-					Phase:   fmt.Sprintf("Extracting kept part %d of %d...", i+1, len(kept)),
+					Phase:   "Joining segments losslessly (-c copy)...",
 				})
 			}
-			if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, partPath); err != nil {
-				return nil, err
+
+			concatArgs := []string{
+				"-hide_banner", "-loglevel", "error", "-y",
+				"-f", "concat", "-safe", "0",
+				"-i", listPath,
+				"-c", "copy",
+				"-map", "0:v:0",
+				"-map", "0:a?",
 			}
-		}
-
-		listPath := filepath.Join(dstDir, fmt.Sprintf("__join_tmp_%s_list.txt", tag))
-		tempFiles = append(tempFiles, listPath)
-		var listBuf strings.Builder
-		listBuf.WriteString("ffconcat version 1.0\r\n")
-		for _, pp := range partPaths {
-			escaped := strings.ReplaceAll(pp, "'", `'\''`)
-			listBuf.WriteString("file '")
-			listBuf.WriteString(escaped)
-			listBuf.WriteString("'\r\n")
-		}
-		if err := os.WriteFile(listPath, []byte(listBuf.String()), 0o644); err != nil {
-			return nil, err
-		}
-
-		if onProgress != nil {
-			onProgress(ExportProgress{
-				Current: totalSteps,
-				Total:   totalSteps,
-				Label:   filepath.Base(targetPath),
-				Phase:   "Joining segments losslessly (-c copy)...",
-			})
-		}
-
-		concatArgs := []string{
-			"-hide_banner", "-loglevel", "error", "-y",
-			"-f", "concat", "-safe", "0",
-			"-i", listPath,
-			"-c", "copy",
-			"-map", "0:v:0",
-			"-map", "0:a?",
-		}
-		if isMP4Family(targetPath) {
-			concatArgs = append(concatArgs, "-movflags", "+faststart")
-		}
-		concatArgs = append(concatArgs, tmpFinal)
-
-		cmd := exec.CommandContext(ctx, tools.FFmpegPath, concatArgs...)
-		hideSubprocessWindow(cmd)
-		var stderrBuf bytes.Buffer
-		cmd.Stderr = &stderrBuf
-		if err := cmd.Run(); err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
+			if isMP4Family(targetPath) {
+				concatArgs = append(concatArgs, "-movflags", "+faststart")
 			}
-			msg := strings.TrimSpace(stderrBuf.String())
-			if msg == "" {
-				msg = err.Error()
+			concatArgs = append(concatArgs, tmpFinal)
+
+			cmd := exec.CommandContext(ctx, tools.FFmpegPath, concatArgs...)
+			hideSubprocessWindow(cmd)
+			var stderrBuf bytes.Buffer
+			cmd.Stderr = &stderrBuf
+			if err := cmd.Run(); err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				msg := strings.TrimSpace(stderrBuf.String())
+				if msg == "" {
+					msg = err.Error()
+				}
+				return nil, fmt.Errorf("ffmpeg concat join failed: %s", msg)
 			}
-			return nil, fmt.Errorf("ffmpeg concat join failed: %s", msg)
 		}
 	}
 
@@ -331,8 +560,11 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 
 	probe := ProbeOutputSegment(ctx, tools.FFprobePath, targetPath, proj.Media.FPS)
 	return &ExportResult{
-		Mode:       "join",
-		TotalBytes: probe.Bytes,
+		Mode:        "join",
+		TotalBytes:  probe.Bytes,
+		SourceDur:   proj.Media.DurationSec,
+		SourceBytes: proj.Media.FileSize,
+		Segments:    proj.Segments(),
 		Files: []ExportOutputFile{
 			{
 				Index:  1,

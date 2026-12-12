@@ -168,6 +168,30 @@
   let visualDeltas = null;
   let visualScenes = null;
 
+  // Snapshot version & offscreen static timeline layer cache + dirty flags
+  let ingestedWaveVer = -1;
+  let ingestedVisualVer = -1;
+  let segVisualVer = 0;
+  let waveVisualVer = 0;
+  let visualDataVer = 0;
+  let kfVisualVer = 0;
+  let timelineBgKey = "";
+  const timelineBgCanvas = document.createElement("canvas");
+  let timelineDirty = true;
+  let overviewDirty = true;
+  let hudDirty = true;
+  let lastDrawnTime = -1;
+  let lastHudText = "";
+  let lastHudKfOn = null;
+  let lastLoadDisplayRounded = -1;
+  let lastSegmentsSig = "";
+
+  function markDirty(tl = true, ov = true, hud = true) {
+    if (tl) timelineDirty = true;
+    if (ov) overviewDirty = true;
+    if (hud) hudDirty = true;
+  }
+
   // Smooth 60fps progress animation state
   let loadTargetPct = 0;
   let loadDisplayPct = 0;
@@ -242,7 +266,7 @@
 
   function getMaxAllowedTimelineScale() {
     const winH = window.innerHeight || 720;
-    const availForTimeline = Math.max(120, winH - 130 - 216);
+    const availForTimeline = Math.max(120, winH - 130 - 176);
     const scalable = getBaseScalableHeight();
     if (scalable <= 0) return 3.2;
     return Math.max(0.55, Math.min(3.2, (availForTimeline - 26) / scalable));
@@ -327,6 +351,8 @@
     settleHideTimer = null;
     if (el.scrubCanvas) {
       el.scrubCanvas.classList.add("hidden");
+      el.scrubCanvas.width = 0;
+      el.scrubCanvas.height = 0;
     }
     displayedScrubKey = "";
   }
@@ -582,18 +608,37 @@
   function nearestKeyframe(targetSec, minBound, maxBound) {
     const kfs = state && state.media ? state.media.keyframes : null;
     if (!kfs || kfs.length === 0) return targetSec;
-    let best = kfs[0];
+
+    let lo = 0;
+    let hi = kfs.length - 1;
+    if (minBound !== undefined) {
+      lo = lowerBoundKF(kfs, minBound);
+      while (lo < kfs.length && kfs[lo] <= minBound) lo++;
+    }
+    if (maxBound !== undefined) {
+      hi = lowerBoundKF(kfs, maxBound) - 1;
+      while (hi >= 0 && kfs[hi] >= maxBound) hi--;
+    }
+    if (lo > hi) return kfs[0];
+
+    let l = lo;
+    let r = hi + 1;
+    while (l < r) {
+      const mid = (l + r) >> 1;
+      if (kfs[mid] < targetSec) l = mid + 1;
+      else r = mid;
+    }
+
+    let best = kfs[lo];
     let bestDist = Infinity;
-    for (let i = 0; i < kfs.length; i++) {
-      const kf = kfs[i];
-      if (minBound !== undefined && kf <= minBound) continue;
-      if (maxBound !== undefined && kf >= maxBound) continue;
-      const d = Math.abs(kf - targetSec);
+    if (l - 1 >= lo) {
+      best = kfs[l - 1];
+      bestDist = Math.abs(best - targetSec);
+    }
+    if (l <= hi) {
+      const d = Math.abs(kfs[l] - targetSec);
       if (d < bestDist) {
-        bestDist = d;
-        best = kf;
-      } else if (kf > targetSec) {
-        break;
+        best = kfs[l];
       }
     }
     return best;
@@ -634,6 +679,8 @@
   }
 
   function ingestWaveform(wf) {
+    waveVisualVer++;
+    markDirty(true, false, false);
     if (!wf || !wf.ready || !wf.hasAudio || !wf.peaksB64) {
       wavePeaks = null;
       waveRMS = null;
@@ -646,6 +693,8 @@
   }
 
   function ingestVisual(vd) {
+    visualDataVer++;
+    markDirty(true, false, false);
     if (!vd || !vd.ready || !vd.deltaB64) {
       visualDeltas = null;
       visualScenes = null;
@@ -657,9 +706,15 @@
 
   function applyTheme(theme) {
     const isLight = theme === "light";
-    document.documentElement.setAttribute("data-theme", isLight ? "light" : "dark");
+    const nextAttr = isLight ? "light" : "dark";
+    const prevAttr = document.documentElement.getAttribute("data-theme");
+    document.documentElement.setAttribute("data-theme", nextAttr);
     el.iconSun.classList.toggle("hidden", !isLight);
     el.iconMoon.classList.toggle("hidden", isLight);
+    if (prevAttr !== nextAttr) {
+      segVisualVer++;
+      markDirty(true, true, false);
+    }
     drawTimeline();
     drawOverview();
   }
@@ -709,8 +764,24 @@
   }
 
   function renderState(nextState) {
+    if (!nextState) return;
+    const prevState = state;
+    if (nextState.hasMedia && prevState) {
+      if (!nextState.media && prevState.media && nextState.mediaVer === prevState.mediaVer) {
+        nextState.media = prevState.media;
+      }
+      if (!nextState.waveform && prevState.waveform && nextState.waveVer === prevState.waveVer) {
+        nextState.waveform = prevState.waveform;
+      }
+      if (!nextState.visual && prevState.visual && nextState.visualVer === prevState.visualVer) {
+        nextState.visual = prevState.visual;
+      }
+    }
+    if (!prevState || prevState.mediaVer !== nextState.mediaVer) {
+      kfVisualVer++;
+    }
+    segVisualVer++;
     state = nextState;
-    if (!state) return;
 
     applyTheme(state.theme);
     if (!splitterDragging && typeof state.timelineScale === "number" && state.timelineScale > 0) {
@@ -829,6 +900,11 @@
         waveActivity = null;
         visualDeltas = null;
         visualScenes = null;
+        ingestedWaveVer = -1;
+        ingestedVisualVer = -1;
+        waveVisualVer++;
+        visualDataVer++;
+        kfVisualVer++;
         audioTargetPct = state.waveformLoading ? 3 : 0;
         audioDisplayPct = audioTargetPct;
         visualTargetPct = state.visualLoading ? 3 : 0;
@@ -841,11 +917,22 @@
         applyPlaybackRate();
       }
 
-      if (state.waveform) {
+      const nextWaveVer = typeof state.waveVer === "number" ? state.waveVer : 0;
+      if (state.waveform && nextWaveVer !== ingestedWaveVer) {
         ingestWaveform(state.waveform);
+        ingestedWaveVer = nextWaveVer;
+      } else if (!state.waveform && nextWaveVer !== ingestedWaveVer) {
+        ingestWaveform(null);
+        ingestedWaveVer = nextWaveVer;
       }
-      if (state.visual) {
+
+      const nextVisualVer = typeof state.visualVer === "number" ? state.visualVer : 0;
+      if (state.visual && nextVisualVer !== ingestedVisualVer) {
         ingestVisual(state.visual);
+        ingestedVisualVer = nextVisualVer;
+      } else if (!state.visual && nextVisualVer !== ingestedVisualVer) {
+        ingestVisual(null);
+        ingestedVisualVer = nextVisualVer;
       }
       if (!state.keyframesLoading) {
         keyframesTargetPct = 0;
@@ -866,6 +953,11 @@
       waveActivity = null;
       visualDeltas = null;
       visualScenes = null;
+      ingestedWaveVer = -1;
+      ingestedVisualVer = -1;
+      timelineBgKey = "";
+      timelineBgCanvas.width = 0;
+      timelineBgCanvas.height = 0;
       keyframesTargetPct = 0;
       keyframesDisplayPct = 0;
     }
@@ -873,6 +965,7 @@
     applyTimelineLayout();
     renderSegments();
     updateExportButton();
+    markDirty(true, true, true);
     updateHUD();
     drawTimeline();
     drawOverview();
@@ -927,14 +1020,13 @@
   }
 
   function renderSegments() {
-    el.segmentsHit.innerHTML = "";
-    el.markerLayer.innerHTML = "";
-    const prevPillScroll = el.segmentPills ? el.segmentPills.scrollLeft : 0;
-    el.segmentPills.innerHTML = "";
-    segDomItems = [];
-    markerDomItems = [];
-
     if (!state || !state.media || !state.segments) {
+      lastSegmentsSig = "";
+      el.segmentsHit.innerHTML = "";
+      el.markerLayer.innerHTML = "";
+      el.segmentPills.innerHTML = "";
+      segDomItems = [];
+      markerDomItems = [];
       el.outputSummary.textContent = "";
       el.outputSummary.title = "";
       return;
@@ -942,6 +1034,27 @@
 
     const total = state.media.durationSec;
     if (total <= 0) return;
+
+    const markersArr = state.markers || [];
+    const previewArr = state.outputPreview || [];
+    let segParts = "";
+    for (let i = 0; i < state.segments.length; i++) {
+      const s = state.segments[i];
+      segParts += `${s.index}:${s.start.toFixed(4)}:${s.end.toFixed(4)}:${s.keep ? 1 : 0};`;
+    }
+    const sig = `${state.loadSeq}|${state.mode}|${total.toFixed(3)}|${markersArr.join(",")}|${segParts}|${previewArr.join(",")}`;
+    if (sig === lastSegmentsSig) {
+      syncTimelineDOMPositions();
+      return;
+    }
+    lastSegmentsSig = sig;
+
+    el.segmentsHit.innerHTML = "";
+    el.markerLayer.innerHTML = "";
+    const prevPillScroll = el.segmentPills ? el.segmentPills.scrollLeft : 0;
+    el.segmentPills.innerHTML = "";
+    segDomItems = [];
+    markerDomItems = [];
 
     state.segments.forEach((seg, idx) => {
       const box = document.createElement("div");
@@ -1092,9 +1205,17 @@
   function isTimeKept(t) {
     const segs = state && state.segments ? state.segments : null;
     if (!segs || segs.length === 0) return true;
-    for (let i = 0; i < segs.length; i++) {
-      if (t >= segs[i].start && t <= segs[i].end) {
-        return segs[i].keep;
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const seg = segs[mid];
+      if (t < seg.start) {
+        hi = mid - 1;
+      } else if (t > seg.end) {
+        lo = mid + 1;
+      } else {
+        return seg.keep;
       }
     }
     return true;
@@ -1147,7 +1268,25 @@
     }
   }
 
+  const AUDIO_BUCKETS = Array.from({ length: 10 }, () => []);
+  const VISUAL_BUCKETS = Array.from({ length: 8 }, () => []);
+
+  function flushColorBuckets(ctx, buckets, palette) {
+    for (let i = 0; i < buckets.length; i++) {
+      const arr = buckets[i];
+      if (arr.length === 0) continue;
+      ctx.fillStyle = palette[i];
+      ctx.beginPath();
+      for (let j = 0; j < arr.length; j += 4) {
+        ctx.rect(arr[j], arr[j + 1], arr[j + 2], arr[j + 3]);
+      }
+      ctx.fill();
+      arr.length = 0;
+    }
+  }
+
   function drawTimeline() {
+    timelineDirty = false;
     const canvas = el.timelineCanvas;
     const wrap = el.timelineWrap;
     if (!canvas || !wrap) return;
@@ -1158,340 +1297,400 @@
     const h = wrap.clientHeight || lay.totalH;
     if (w <= 0 || h <= 0) return;
 
-    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
+    const cw = Math.round(w * dpr);
+    const ch = Math.round(h * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
     }
 
     const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-
     const isLight = document.documentElement.getAttribute("data-theme") === "light";
     const { rulerH, audioH, visualH, segH, audioBottom, scrubBottom } = lay;
-
-    // Zone 1: Ruler background
-    ctx.fillStyle = isLight ? "#e2e8f0" : "#151c29";
-    ctx.fillRect(0, 0, w, rulerH);
-
-    // Zone 2: Audio Histogram lane background
-    if (audioH > 0) {
-      ctx.fillStyle = isLight ? "#eef2f6" : "#0e141f";
-      ctx.fillRect(0, rulerH, w, audioH);
-    }
-
-    // Zone 3: Visual Delta lane background
-    if (visualH > 0) {
-      ctx.fillStyle = isLight ? "#e8edf5" : "#101624";
-      ctx.fillRect(0, audioBottom, w, visualH);
-    }
-
-    ctx.strokeStyle = isLight ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.08)";
-    ctx.beginPath();
-    ctx.moveTo(0, rulerH);
-    ctx.lineTo(w, rulerH);
-    if (audioH > 0 && visualH > 0) {
-      ctx.moveTo(0, audioBottom);
-      ctx.lineTo(w, audioBottom);
-    }
-    ctx.moveTo(0, scrubBottom);
-    ctx.lineTo(w, scrubBottom);
-    ctx.stroke();
-
     const total = getTotalDuration();
-    if (!state || !state.media || total <= 0) return;
+    const hasMedia = !!(state && state.media && total > 0);
+    const span = hasMedia ? getViewSpan() : 0;
+    const hasWaveData = !!(wavePeaks && wavePeaks.length > 0);
+    const hasVisualData = !!(visualDeltas && visualDeltas.length > 0);
+    const waveLoading = !!(state && state.waveformLoading);
+    const visualLoading = !!(state && state.visualLoading);
 
-    const span = getViewSpan();
-    if (span <= 0) return;
+    const bgKey = `${w}|${h}|${dpr}|${isLight ? 1 : 0}|${hasMedia ? state.loadSeq : 0}|${total.toFixed(3)}|${viewStart.toFixed(6)}|${span.toFixed(6)}|${audioH}|${visualH}|${segH}|${segVisualVer}|${waveVisualVer}|${visualDataVer}|${kfVisualVer}|${waveLoading ? 1 : 0}|${visualLoading ? 1 : 0}|${hasWaveData ? 1 : 0}|${hasVisualData ? 1 : 0}`;
+
+    if (bgKey !== timelineBgKey || timelineBgCanvas.width !== cw || timelineBgCanvas.height !== ch) {
+      timelineBgKey = bgKey;
+      if (timelineBgCanvas.width !== cw || timelineBgCanvas.height !== ch) {
+        timelineBgCanvas.width = cw;
+        timelineBgCanvas.height = ch;
+      }
+      const bctx = timelineBgCanvas.getContext("2d");
+      bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bctx.clearRect(0, 0, w, h);
+
+      // Zone 1: Ruler background
+      bctx.fillStyle = isLight ? "#e2e8f0" : "#151c29";
+      bctx.fillRect(0, 0, w, rulerH);
+
+      // Zone 2: Audio Histogram lane background
+      if (audioH > 0) {
+        bctx.fillStyle = isLight ? "#eef2f6" : "#0e141f";
+        bctx.fillRect(0, rulerH, w, audioH);
+      }
+
+      // Zone 3: Visual Delta lane background
+      if (visualH > 0) {
+        bctx.fillStyle = isLight ? "#e8edf5" : "#101624";
+        bctx.fillRect(0, audioBottom, w, visualH);
+      }
+
+      bctx.strokeStyle = isLight ? "rgba(15,23,42,0.12)" : "rgba(255,255,255,0.08)";
+      bctx.beginPath();
+      bctx.moveTo(0, rulerH);
+      bctx.lineTo(w, rulerH);
+      if (audioH > 0 && visualH > 0) {
+        bctx.moveTo(0, audioBottom);
+        bctx.lineTo(w, audioBottom);
+      }
+      bctx.moveTo(0, scrubBottom);
+      bctx.lineTo(w, scrubBottom);
+      bctx.stroke();
+
+      if (hasMedia && span > 0) {
+        const viewEnd = viewStart + span;
+        const timeToX = (t) => ((t - viewStart) / span) * w;
+
+        // Fine zoom-aware ruler ticks
+        const stepOptions = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
+        const targetTicks = Math.max(4, Math.floor(w / 92));
+        let tickStep = stepOptions[stepOptions.length - 1];
+        for (const s of stepOptions) {
+          if (span / s <= targetTicks) {
+            tickStep = s;
+            break;
+          }
+        }
+
+        const firstTick = Math.floor(viewStart / tickStep) * tickStep;
+        bctx.fillStyle = isLight ? "#475569" : "#94a3b8";
+        bctx.font = "600 10.5px 'Segoe UI', sans-serif";
+        bctx.textBaseline = "middle";
+        for (let t = firstTick; t <= viewEnd + tickStep * 0.001; t += tickStep) {
+          if (t < viewStart - tickStep * 0.25) continue;
+          const x = timeToX(t);
+          if (x < -2 || x > w + 2) continue;
+          bctx.strokeStyle = isLight ? "rgba(15,23,42,0.18)" : "rgba(255,255,255,0.14)";
+          bctx.beginPath();
+          bctx.moveTo(x, rulerH - 7);
+          bctx.lineTo(x, rulerH);
+          bctx.stroke();
+          if (x >= 0 && x < w - 38) {
+            const lbl = tickStep < 1 ? fmtTime(t) : fmtTime(t).replace(/\.00$/, "");
+            bctx.fillText(lbl, x + 4, 13);
+          }
+        }
+
+        const segs = state.segments || [];
+
+        const forEachBarSlot = (bins, cb) => {
+          const pxPerBin = (w * (total / span)) / bins;
+          if (pxPerBin > 3.2) {
+            const bStart = Math.max(0, Math.floor((viewStart / total) * bins));
+            const bEnd = Math.min(bins - 1, Math.ceil((viewEnd / total) * bins));
+            for (let b = bStart; b <= bEnd; b++) {
+              const t0 = (b / bins) * total;
+              const t1 = ((b + 1) / bins) * total;
+              const x0 = timeToX(t0);
+              const x1 = timeToX(t1);
+              if (x1 <= 0 || x0 >= w) continue;
+              const rawW = x1 - x0;
+              const gap = Math.min(2, Math.max(1, rawW * 0.14));
+              const drawX = Math.max(0, x0);
+              const drawW = Math.max(2, Math.min(w - drawX, rawW - gap));
+              cb(drawX, drawW, b, b, 0.5 * (t0 + t1));
+            }
+            return;
+          }
+          const colStep = 3;
+          const barW = 2;
+          for (let x = 0; x < w; x += colStep) {
+            const t0 = viewStart + (x / w) * span;
+            const t1 = viewStart + ((x + colStep) / w) * span;
+            let b0 = Math.floor((t0 / total) * bins);
+            let b1 = Math.floor((t1 / total) * bins);
+            if (b0 < 0) b0 = 0;
+            if (b1 >= bins) b1 = bins - 1;
+            if (b1 < b0) b1 = b0;
+            cb(x, barW, b0, b1, 0.5 * (t0 + t1));
+          }
+        };
+
+        // Audio Sound-Level + Talking/Noise Histogram (color-batched path rendering)
+        if (audioH > 0) {
+          if (hasWaveData) {
+            const bins = wavePeaks.length;
+            const maxBarH = audioH - 12;
+            let segCursor = 0;
+            for (let i = 0; i < AUDIO_BUCKETS.length; i++) AUDIO_BUCKETS[i].length = 0;
+            const audioPalette = isLight
+              ? [
+                  "rgba(2, 132, 199, 0.16)",
+                  "rgba(220, 38, 38, 0.10)",
+                  "rgba(220, 38, 38, 0.22)",
+                  "rgba(185, 28, 28, 0.45)",
+                  "rgba(217, 119, 6, 0.44)",
+                  "#d97706",
+                  "rgba(219, 39, 119, 0.40)",
+                  "#db2777",
+                  "rgba(14, 165, 233, 0.36)",
+                  "#0284c7",
+                ]
+              : [
+                  "rgba(56, 189, 248, 0.14)",
+                  "rgba(239, 68, 68, 0.10)",
+                  "rgba(248, 113, 113, 0.24)",
+                  "rgba(248, 113, 113, 0.45)",
+                  "rgba(245, 158, 11, 0.45)",
+                  "#fbbf24",
+                  "rgba(236, 72, 153, 0.42)",
+                  "#f472b6",
+                  "rgba(56, 189, 248, 0.34)",
+                  "#22d3ee",
+                ];
+
+            forEachBarSlot(bins, (x, barW, b0, b1, tMid) => {
+              let peakMax = 0;
+              let rmsSum = 0;
+              let hasTalking = false;
+              let hasNoise = false;
+              for (let b = b0; b <= b1; b++) {
+                if (wavePeaks[b] > peakMax) peakMax = wavePeaks[b];
+                if (waveRMS) rmsSum += waveRMS[b];
+                if (waveActivity) {
+                  if (waveActivity[b] === 1) hasTalking = true;
+                  else if (waveActivity[b] === 2) hasNoise = true;
+                }
+              }
+              const rmsAvg = waveRMS ? rmsSum / (b1 - b0 + 1) : 0;
+              const act = hasTalking ? 1 : (hasNoise ? 2 : 0);
+
+              while (segCursor < segs.length && segs[segCursor].end < tMid) {
+                segCursor++;
+              }
+              const kept = segCursor < segs.length ? segs[segCursor].keep : isTimeKept(tMid);
+
+              if (peakMax <= 1) {
+                const qb = AUDIO_BUCKETS[kept ? 0 : 1];
+                qb.push(x, audioBottom - 2, barW, 2);
+                return;
+              }
+
+              const pH = Math.max(2, (peakMax / 255) * maxBarH);
+              const rH = Math.max(1, (rmsAvg / 255) * maxBarH);
+
+              let pIdx;
+              let rIdx;
+              if (!kept) {
+                pIdx = 2;
+                rIdx = 3;
+              } else if (act === 1) {
+                pIdx = 4;
+                rIdx = 5;
+              } else if (act === 2) {
+                pIdx = 6;
+                rIdx = 7;
+              } else {
+                pIdx = 8;
+                rIdx = 9;
+              }
+
+              AUDIO_BUCKETS[pIdx].push(x, audioBottom - pH, barW, pH);
+              if (rH > 1) {
+                AUDIO_BUCKETS[rIdx].push(x, audioBottom - rH, barW, rH);
+              }
+            });
+
+            flushColorBuckets(bctx, AUDIO_BUCKETS, audioPalette);
+
+            // Micro-legend in top-left of SOUND lane
+            bctx.font = "700 9.5px 'Segoe UI', sans-serif";
+            bctx.textBaseline = "middle";
+            const ly = rulerH + 9;
+            bctx.fillStyle = isLight ? "rgba(15,23,42,0.52)" : "rgba(148,163,184,0.68)";
+            bctx.fillText("SOUND", 7, ly);
+            if (waveActivity) {
+              bctx.fillStyle = isLight ? "#d97706" : "#fbbf24";
+              bctx.beginPath();
+              bctx.arc(54, ly, 3, 0, Math.PI * 2);
+              bctx.fill();
+              bctx.fillStyle = isLight ? "rgba(15,23,42,0.58)" : "rgba(226,232,240,0.72)";
+              bctx.font = "600 9.5px 'Segoe UI', sans-serif";
+              bctx.fillText("Talking", 60, ly);
+
+              bctx.fillStyle = isLight ? "#db2777" : "#f472b6";
+              bctx.beginPath();
+              bctx.arc(104, ly, 3, 0, Math.PI * 2);
+              bctx.fill();
+              bctx.fillStyle = isLight ? "rgba(15,23,42,0.58)" : "rgba(226,232,240,0.72)";
+              bctx.fillText("Noise", 110, ly);
+            }
+          } else if (!waveLoading) {
+            bctx.fillStyle = "#64748b";
+            bctx.font = "600 11px 'Segoe UI', sans-serif";
+            bctx.fillText(state.media.hasAudio ? "SOUND" : "No audio track", 10, rulerH + audioH / 2);
+          }
+        }
+
+        // Visual Frame-Delta & Scene-Cut Histogram (color-batched path rendering)
+        if (visualH > 0) {
+          if (hasVisualData) {
+            const bins = visualDeltas.length;
+            const maxBarH = visualH - 12;
+            let segCursor = 0;
+            for (let i = 0; i < VISUAL_BUCKETS.length; i++) VISUAL_BUCKETS[i].length = 0;
+            const visualPalette = isLight
+              ? [
+                  "rgba(109, 40, 217, 0.16)",
+                  "rgba(220, 38, 38, 0.10)",
+                  "#d97706",
+                  "rgba(245, 158, 11, 0.45)",
+                  "rgba(109, 40, 217, 0.45)",
+                  "rgba(220, 38, 38, 0.22)",
+                  "#7c3aed",
+                  "rgba(185, 28, 28, 0.42)",
+                ]
+              : [
+                  "rgba(139, 92, 246, 0.16)",
+                  "rgba(239, 68, 68, 0.10)",
+                  "#f59e0b",
+                  "rgba(245, 158, 11, 0.45)",
+                  "rgba(139, 92, 246, 0.50)",
+                  "rgba(248, 113, 113, 0.24)",
+                  "#a78bfa",
+                  "rgba(248, 113, 113, 0.42)",
+                ];
+
+            forEachBarSlot(bins, (x, barW, b0, b1, tMid) => {
+              let deltaMax = 0;
+              let sceneMax = 0;
+              for (let b = b0; b <= b1; b++) {
+                if (visualDeltas[b] > deltaMax) deltaMax = visualDeltas[b];
+                if (visualScenes && visualScenes[b] > sceneMax) sceneMax = visualScenes[b];
+              }
+
+              while (segCursor < segs.length && segs[segCursor].end < tMid) {
+                segCursor++;
+              }
+              const kept = segCursor < segs.length ? segs[segCursor].keep : isTimeKept(tMid);
+
+              if (deltaMax <= 1 && sceneMax <= 1) {
+                VISUAL_BUCKETS[kept ? 0 : 1].push(x, scrubBottom - 2, barW, 2);
+                return;
+              }
+
+              const dH = Math.max(2, (deltaMax / 255) * maxBarH);
+              const isSceneCut = sceneMax >= 155;
+
+              if (isSceneCut) {
+                const sH = Math.max(dH, (sceneMax / 255) * maxBarH);
+                VISUAL_BUCKETS[kept ? 2 : 3].push(x, scrubBottom - sH, barW, sH);
+              } else {
+                VISUAL_BUCKETS[kept ? 4 : 5].push(x, scrubBottom - dH, barW, dH);
+                if (dH > 4) {
+                  VISUAL_BUCKETS[kept ? 6 : 7].push(x, scrubBottom - dH, barW, Math.max(2, dH * 0.35));
+                }
+              }
+            });
+
+            flushColorBuckets(bctx, VISUAL_BUCKETS, visualPalette);
+
+            bctx.fillStyle = isLight ? "rgba(15,23,42,0.48)" : "rgba(148,163,184,0.68)";
+            bctx.font = "700 9.5px 'Segoe UI', sans-serif";
+            bctx.fillText("VISUAL Δ", 7, audioBottom + 9);
+          } else if (!visualLoading) {
+            bctx.fillStyle = "#64748b";
+            bctx.font = "600 11px 'Segoe UI', sans-serif";
+            bctx.fillText("VISUAL Δ", 10, audioBottom + visualH / 2);
+          }
+        }
+
+        // Segments lane
+        for (const seg of segs) {
+          if (seg.end <= viewStart || seg.start >= viewEnd) continue;
+          const x1 = Math.max(0, timeToX(seg.start));
+          const x2 = Math.min(w, timeToX(seg.end));
+          const sw = Math.max(1, x2 - x1);
+
+          if (seg.keep) {
+            bctx.fillStyle = isLight ? "rgba(16, 185, 129, 0.24)" : "rgba(16, 185, 129, 0.28)";
+            bctx.fillRect(x1, scrubBottom, sw, segH);
+            bctx.fillStyle = "#10b981";
+            bctx.fillRect(x1, scrubBottom, sw, 3);
+          } else {
+            bctx.fillStyle = isLight ? "rgba(220, 38, 38, 0.12)" : "rgba(239, 68, 68, 0.14)";
+            bctx.fillRect(x1, scrubBottom, sw, segH);
+            bctx.fillStyle = "rgba(239, 68, 68, 0.55)";
+            bctx.fillRect(x1, scrubBottom, sw, 2);
+          }
+
+          if (sw > 58) {
+            bctx.fillStyle = seg.keep
+              ? (isLight ? "#065f46" : "#a7f3d0")
+              : (isLight ? "#991b1b" : "#fca5a5");
+            bctx.font = "700 11px 'Segoe UI', sans-serif";
+            bctx.fillText(`#${seg.index} ${seg.keep ? "KEEP" : "DROP"}`, x1 + 8, scrubBottom + segH / 2 - 6);
+            if (sw > 92) {
+              bctx.font = "500 10.5px 'Cascadia Mono', monospace";
+              bctx.fillText(fmtTime(seg.duration), x1 + 8, scrubBottom + segH / 2 + 10);
+            }
+          }
+        }
+
+        // Keyframe ticks + diamond nodes when zoomed in
+        const kfs = state.media.keyframes || [];
+        if (kfs.length > 0) {
+          const i0 = lowerBoundKF(kfs, viewStart);
+          let i1 = lowerBoundKF(kfs, viewEnd);
+          if (i1 >= kfs.length) i1 = kfs.length - 1;
+          const visibleCount = Math.max(1, i1 - i0 + 1);
+          const avgSpacing = w / visibleCount;
+          const showDiamonds = avgSpacing >= 12;
+          const stride = Math.max(1, Math.floor(visibleCount / Math.max(1, w / 3)));
+
+          bctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.68)" : "rgba(56, 189, 248, 0.65)";
+          for (let i = i0; i <= i1; i += stride) {
+            const kx = timeToX(kfs[i]);
+            if (kx < -2 || kx > w + 2) continue;
+            if (showDiamonds) {
+              const cy = h - 7;
+              bctx.beginPath();
+              bctx.moveTo(kx, cy - 3.5);
+              bctx.lineTo(kx + 3.5, cy);
+              bctx.lineTo(kx, cy + 3.5);
+              bctx.lineTo(kx - 3.5, cy);
+              bctx.closePath();
+              bctx.fill();
+            } else {
+              bctx.fillRect(kx, h - 6, 1.5, 6);
+            }
+          }
+        }
+      }
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(timelineBgCanvas, 0, 0, w, h);
+
+    if (!hasMedia || span <= 0) return;
+
     const viewEnd = viewStart + span;
     const timeToX = (t) => ((t - viewStart) / span) * w;
 
-    // Fine zoom-aware ruler ticks
-    const stepOptions = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800];
-    const targetTicks = Math.max(4, Math.floor(w / 92));
-    let tickStep = stepOptions[stepOptions.length - 1];
-    for (const s of stepOptions) {
-      if (span / s <= targetTicks) {
-        tickStep = s;
-        break;
-      }
+    if (audioH > 0 && !hasWaveData && waveLoading) {
+      drawLaneProgressBar(ctx, w, rulerH, audioH, "Analyzing audio & voice…", audioDisplayPct, "#06b6d4", "#22d3ee", isLight);
     }
-
-    const firstTick = Math.floor(viewStart / tickStep) * tickStep;
-    ctx.fillStyle = isLight ? "#475569" : "#94a3b8";
-    ctx.font = "600 10.5px 'Segoe UI', sans-serif";
-    ctx.textBaseline = "middle";
-    for (let t = firstTick; t <= viewEnd + tickStep * 0.001; t += tickStep) {
-      if (t < viewStart - tickStep * 0.25) continue;
-      const x = timeToX(t);
-      if (x < -2 || x > w + 2) continue;
-      ctx.strokeStyle = isLight ? "rgba(15,23,42,0.18)" : "rgba(255,255,255,0.14)";
-      ctx.beginPath();
-      ctx.moveTo(x, rulerH - 7);
-      ctx.lineTo(x, rulerH);
-      ctx.stroke();
-      if (x >= 0 && x < w - 38) {
-        const lbl = tickStep < 1 ? fmtTime(t) : fmtTime(t).replace(/\.00$/, "");
-        ctx.fillText(lbl, x + 4, 13);
-      }
-    }
-
-    const segs = state.segments || [];
-
-    const forEachBarSlot = (bins, cb) => {
-      const pxPerBin = (w * (total / span)) / bins;
-      if (pxPerBin > 3.2) {
-        const bStart = Math.max(0, Math.floor((viewStart / total) * bins));
-        const bEnd = Math.min(bins - 1, Math.ceil((viewEnd / total) * bins));
-        for (let b = bStart; b <= bEnd; b++) {
-          const t0 = (b / bins) * total;
-          const t1 = ((b + 1) / bins) * total;
-          const x0 = timeToX(t0);
-          const x1 = timeToX(t1);
-          if (x1 <= 0 || x0 >= w) continue;
-          const rawW = x1 - x0;
-          const gap = Math.min(2, Math.max(1, rawW * 0.14));
-          const drawX = Math.max(0, x0);
-          const drawW = Math.max(2, Math.min(w - drawX, rawW - gap));
-          cb(drawX, drawW, b, b, 0.5 * (t0 + t1));
-        }
-        return;
-      }
-      const colStep = 3;
-      const barW = 2;
-      for (let x = 0; x < w; x += colStep) {
-        const t0 = viewStart + (x / w) * span;
-        const t1 = viewStart + ((x + colStep) / w) * span;
-        let b0 = Math.floor((t0 / total) * bins);
-        let b1 = Math.floor((t1 / total) * bins);
-        if (b0 < 0) b0 = 0;
-        if (b1 >= bins) b1 = bins - 1;
-        if (b1 < b0) b1 = b0;
-        cb(x, barW, b0, b1, 0.5 * (t0 + t1));
-      }
-    };
-
-    // Audio Sound-Level + Talking/Noise Histogram
-    if (audioH > 0) {
-      if (wavePeaks && wavePeaks.length > 0) {
-        const bins = wavePeaks.length;
-        const maxBarH = audioH - 12;
-        let segCursor = 0;
-
-        forEachBarSlot(bins, (x, barW, b0, b1, tMid) => {
-          let peakMax = 0;
-          let rmsSum = 0;
-          let hasTalking = false;
-          let hasNoise = false;
-          for (let b = b0; b <= b1; b++) {
-            if (wavePeaks[b] > peakMax) peakMax = wavePeaks[b];
-            if (waveRMS) rmsSum += waveRMS[b];
-            if (waveActivity) {
-              if (waveActivity[b] === 1) hasTalking = true;
-              else if (waveActivity[b] === 2) hasNoise = true;
-            }
-          }
-          const rmsAvg = waveRMS ? rmsSum / (b1 - b0 + 1) : 0;
-          const act = hasTalking ? 1 : (hasNoise ? 2 : 0);
-
-          while (segCursor < segs.length && segs[segCursor].end < tMid) {
-            segCursor++;
-          }
-          const kept = segCursor < segs.length ? segs[segCursor].keep : isTimeKept(tMid);
-
-          if (peakMax <= 1) {
-            ctx.fillStyle = kept
-              ? (isLight ? "rgba(2, 132, 199, 0.16)" : "rgba(56, 189, 248, 0.14)")
-              : (isLight ? "rgba(220, 38, 38, 0.10)" : "rgba(239, 68, 68, 0.10)");
-            ctx.fillRect(x, audioBottom - 2, barW, 2);
-            return;
-          }
-
-          const pH = Math.max(2, (peakMax / 255) * maxBarH);
-          const rH = Math.max(1, (rmsAvg / 255) * maxBarH);
-
-          let peakCol;
-          let rmsCol;
-          if (!kept) {
-            peakCol = isLight ? "rgba(220, 38, 38, 0.22)" : "rgba(248, 113, 113, 0.24)";
-            rmsCol = isLight ? "rgba(185, 28, 28, 0.45)" : "rgba(248, 113, 113, 0.45)";
-          } else if (act === 1) {
-            // Talking / Speech: Amber-Gold
-            peakCol = isLight ? "rgba(217, 119, 6, 0.44)" : "rgba(245, 158, 11, 0.45)";
-            rmsCol = isLight ? "#d97706" : "#fbbf24";
-          } else if (act === 2) {
-            // Noise / Transient: Rose-Magenta
-            peakCol = isLight ? "rgba(219, 39, 119, 0.40)" : "rgba(236, 72, 153, 0.42)";
-            rmsCol = isLight ? "#db2777" : "#f472b6";
-          } else {
-            // Ambient / Baseline: Cyan
-            peakCol = isLight ? "rgba(14, 165, 233, 0.36)" : "rgba(56, 189, 248, 0.34)";
-            rmsCol = isLight ? "#0284c7" : "#22d3ee";
-          }
-
-          ctx.fillStyle = peakCol;
-          ctx.fillRect(x, audioBottom - pH, barW, pH);
-          if (rH > 1) {
-            ctx.fillStyle = rmsCol;
-            ctx.fillRect(x, audioBottom - rH, barW, rH);
-          }
-        });
-
-        // Micro-legend in top-left of SOUND lane
-        ctx.font = "700 9.5px 'Segoe UI', sans-serif";
-        ctx.textBaseline = "middle";
-        const ly = rulerH + 9;
-        ctx.fillStyle = isLight ? "rgba(15,23,42,0.52)" : "rgba(148,163,184,0.68)";
-        ctx.fillText("SOUND", 7, ly);
-        if (waveActivity) {
-          ctx.fillStyle = isLight ? "#d97706" : "#fbbf24";
-          ctx.beginPath();
-          ctx.arc(54, ly, 3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = isLight ? "rgba(15,23,42,0.58)" : "rgba(226,232,240,0.72)";
-          ctx.font = "600 9.5px 'Segoe UI', sans-serif";
-          ctx.fillText("Talking", 60, ly);
-
-          ctx.fillStyle = isLight ? "#db2777" : "#f472b6";
-          ctx.beginPath();
-          ctx.arc(104, ly, 3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = isLight ? "rgba(15,23,42,0.58)" : "rgba(226,232,240,0.72)";
-          ctx.fillText("Noise", 110, ly);
-        }
-      } else if (state.waveformLoading) {
-        drawLaneProgressBar(ctx, w, rulerH, audioH, "Analyzing audio & voice…", audioDisplayPct, "#06b6d4", "#22d3ee", isLight);
-      } else {
-        ctx.fillStyle = "#64748b";
-        ctx.font = "600 11px 'Segoe UI', sans-serif";
-        ctx.fillText(state.media.hasAudio ? "SOUND" : "No audio track", 10, rulerH + audioH / 2);
-      }
-    }
-
-    // Visual Frame-Delta & Scene-Cut Histogram
-    if (visualH > 0) {
-      if (visualDeltas && visualDeltas.length > 0) {
-        const bins = visualDeltas.length;
-        const maxBarH = visualH - 12;
-        let segCursor = 0;
-
-        forEachBarSlot(bins, (x, barW, b0, b1, tMid) => {
-          let deltaMax = 0;
-          let sceneMax = 0;
-          for (let b = b0; b <= b1; b++) {
-            if (visualDeltas[b] > deltaMax) deltaMax = visualDeltas[b];
-            if (visualScenes && visualScenes[b] > sceneMax) sceneMax = visualScenes[b];
-          }
-
-          while (segCursor < segs.length && segs[segCursor].end < tMid) {
-            segCursor++;
-          }
-          const kept = segCursor < segs.length ? segs[segCursor].keep : isTimeKept(tMid);
-
-          if (deltaMax <= 1 && sceneMax <= 1) {
-            ctx.fillStyle = kept
-              ? (isLight ? "rgba(109, 40, 217, 0.16)" : "rgba(139, 92, 246, 0.16)")
-              : (isLight ? "rgba(220, 38, 38, 0.10)" : "rgba(239, 68, 68, 0.10)");
-            ctx.fillRect(x, scrubBottom - 2, barW, 2);
-            return;
-          }
-
-          const dH = Math.max(2, (deltaMax / 255) * maxBarH);
-          const isSceneCut = sceneMax >= 155;
-
-          if (isSceneCut) {
-            const sH = Math.max(dH, (sceneMax / 255) * maxBarH);
-            ctx.fillStyle = kept
-              ? (isLight ? "#d97706" : "#f59e0b")
-              : "rgba(245, 158, 11, 0.45)";
-            ctx.fillRect(x, scrubBottom - sH, barW, sH);
-          } else {
-            ctx.fillStyle = kept
-              ? (isLight ? "rgba(109, 40, 217, 0.45)" : "rgba(139, 92, 246, 0.50)")
-              : (isLight ? "rgba(220, 38, 38, 0.22)" : "rgba(248, 113, 113, 0.24)");
-            ctx.fillRect(x, scrubBottom - dH, barW, dH);
-
-            if (dH > 4) {
-              ctx.fillStyle = kept
-                ? (isLight ? "#7c3aed" : "#a78bfa")
-                : (isLight ? "rgba(185, 28, 28, 0.42)" : "rgba(248, 113, 113, 0.42)");
-              ctx.fillRect(x, scrubBottom - dH, barW, Math.max(2, dH * 0.35));
-            }
-          }
-        });
-
-        ctx.fillStyle = isLight ? "rgba(15,23,42,0.48)" : "rgba(148,163,184,0.68)";
-        ctx.font = "700 9.5px 'Segoe UI', sans-serif";
-        ctx.fillText("VISUAL Δ", 7, audioBottom + 9);
-      } else if (state.visualLoading) {
-        drawLaneProgressBar(ctx, w, audioBottom, visualH, "Analyzing visual frame deltas…", visualDisplayPct, "#8b5cf6", "#f59e0b", isLight);
-      } else {
-        ctx.fillStyle = "#64748b";
-        ctx.font = "600 11px 'Segoe UI', sans-serif";
-        ctx.fillText("VISUAL Δ", 10, audioBottom + visualH / 2);
-      }
-    }
-
-    // Segments lane
-    for (const seg of segs) {
-      if (seg.end <= viewStart || seg.start >= viewEnd) continue;
-      const x1 = Math.max(0, timeToX(seg.start));
-      const x2 = Math.min(w, timeToX(seg.end));
-      const sw = Math.max(1, x2 - x1);
-
-      if (seg.keep) {
-        ctx.fillStyle = isLight ? "rgba(16, 185, 129, 0.24)" : "rgba(16, 185, 129, 0.28)";
-        ctx.fillRect(x1, scrubBottom, sw, segH);
-        ctx.fillStyle = "#10b981";
-        ctx.fillRect(x1, scrubBottom, sw, 3);
-      } else {
-        ctx.fillStyle = isLight ? "rgba(220, 38, 38, 0.12)" : "rgba(239, 68, 68, 0.14)";
-        ctx.fillRect(x1, scrubBottom, sw, segH);
-        ctx.fillStyle = "rgba(239, 68, 68, 0.55)";
-        ctx.fillRect(x1, scrubBottom, sw, 2);
-      }
-
-      if (sw > 58) {
-        ctx.fillStyle = seg.keep
-          ? (isLight ? "#065f46" : "#a7f3d0")
-          : (isLight ? "#991b1b" : "#fca5a5");
-        ctx.font = "700 11px 'Segoe UI', sans-serif";
-        ctx.fillText(`#${seg.index} ${seg.keep ? "KEEP" : "DROP"}`, x1 + 8, scrubBottom + segH / 2 - 6);
-        if (sw > 92) {
-          ctx.font = "500 10.5px 'Cascadia Mono', monospace";
-          ctx.fillText(fmtTime(seg.duration), x1 + 8, scrubBottom + segH / 2 + 10);
-        }
-      }
-    }
-
-    // Keyframe ticks + diamond nodes when zoomed in
-    const kfs = state.media.keyframes || [];
-    if (kfs.length > 0) {
-      const i0 = lowerBoundKF(kfs, viewStart);
-      let i1 = lowerBoundKF(kfs, viewEnd);
-      if (i1 >= kfs.length) i1 = kfs.length - 1;
-      const visibleCount = Math.max(1, i1 - i0 + 1);
-      const avgSpacing = w / visibleCount;
-      const showDiamonds = avgSpacing >= 12;
-      const stride = Math.max(1, Math.floor(visibleCount / Math.max(1, w / 3)));
-
-      ctx.fillStyle = isLight ? "rgba(2, 132, 199, 0.68)" : "rgba(56, 189, 248, 0.65)";
-      for (let i = i0; i <= i1; i += stride) {
-        const kx = timeToX(kfs[i]);
-        if (kx < -2 || kx > w + 2) continue;
-        if (showDiamonds) {
-          const cy = h - 7;
-          ctx.beginPath();
-          ctx.moveTo(kx, cy - 3.5);
-          ctx.lineTo(kx + 3.5, cy);
-          ctx.lineTo(kx, cy + 3.5);
-          ctx.lineTo(kx - 3.5, cy);
-          ctx.closePath();
-          ctx.fill();
-        } else {
-          ctx.fillRect(kx, h - 6, 1.5, 6);
-        }
-      }
+    if (visualH > 0 && !hasVisualData && visualLoading) {
+      drawLaneProgressBar(ctx, w, audioBottom, visualH, "Analyzing visual frame deltas…", visualDisplayPct, "#8b5cf6", "#f59e0b", isLight);
     }
 
     if (state.keyframesLoading) {
@@ -1554,6 +1753,7 @@
   }
 
   function drawOverview() {
+    overviewDirty = false;
     const canvas = el.overviewCanvas;
     const wrap = el.overviewWrap;
     if (!canvas || !wrap) return;
@@ -1607,18 +1807,34 @@
   }
 
   function updateHUD() {
+    hudDirty = false;
     const cur = getCurrentTime();
-    el.hudTime.textContent = fmtTime(cur);
-    el.kfBadge.classList.toggle("on", isNearKeyframe(cur));
+    const txt = fmtTime(cur);
+    if (txt !== lastHudText) {
+      lastHudText = txt;
+      el.hudTime.textContent = txt;
+    }
+    const kfOn = isNearKeyframe(cur);
+    if (kfOn !== lastHudKfOn) {
+      lastHudKfOn = kfOn;
+      el.kfBadge.classList.toggle("on", kfOn);
+    }
   }
 
   function enforceSkipDropped() {
     if (!state || !state.skipDropped || !state.segments || el.video.paused) return;
     const cur = getCurrentTime();
-    for (let i = 0; i < state.segments.length; i++) {
-      const seg = state.segments[i];
+    const segs = state.segments;
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
       if (cur >= seg.start && cur < seg.end - 0.03 && !seg.keep) {
-        const nextKept = state.segments.slice(i + 1).find((s) => s.keep);
+        let nextKept = null;
+        for (let j = i + 1; j < segs.length; j++) {
+          if (segs[j].keep) {
+            nextKept = segs[j];
+            break;
+          }
+        }
         if (nextKept) {
           seekTo(nextKept.start);
         } else {
@@ -1631,36 +1847,68 @@
 
   function animLoop() {
     if (state && state.loading) {
-      loadDisplayPct += (loadTargetPct - loadDisplayPct) * 0.22;
-      renderLoadOverlay();
+      if (Math.abs(loadTargetPct - loadDisplayPct) > 0.05) {
+        loadDisplayPct += (loadTargetPct - loadDisplayPct) * 0.22;
+        if (Math.abs(loadTargetPct - loadDisplayPct) <= 0.05) {
+          loadDisplayPct = loadTargetPct;
+        }
+        const rounded = Math.round(loadDisplayPct);
+        if (rounded !== lastLoadDisplayRounded) {
+          lastLoadDisplayRounded = rounded;
+          renderLoadOverlay();
+        }
+      }
+    } else {
+      lastLoadDisplayRounded = -1;
     }
 
     if (state && state.media) {
-      enforceSkipDropped();
+      const isPlaying = !el.video.paused;
+      if (isPlaying) {
+        enforceSkipDropped();
+      }
 
       if (state.waveformLoading) {
         audioDisplayPct += (Math.max(audioTargetPct, 4) - audioDisplayPct) * 0.20;
+        timelineDirty = true;
       }
       if (state.visualLoading) {
         visualDisplayPct += (Math.max(visualTargetPct, 4) - visualDisplayPct) * 0.20;
+        timelineDirty = true;
       }
       if (state.keyframesLoading) {
         keyframesDisplayPct += (Math.max(keyframesTargetPct, 4) - keyframesDisplayPct) * 0.20;
+        timelineDirty = true;
       }
 
-      if (!el.video.paused && !scrubbingRuler && !dragMarker && zoom > 1.001) {
-        const cur = getCurrentTime();
+      const cur = getCurrentTime();
+      if (isPlaying || scrubbingRuler || dragMarker || Math.abs(cur - lastDrawnTime) > 0.0005) {
+        timelineDirty = true;
+        overviewDirty = true;
+        hudDirty = true;
+      }
+
+      if (isPlaying && !scrubbingRuler && !dragMarker && zoom > 1.001) {
         const span = getViewSpan();
         const viewEnd = viewStart + span;
         if (cur >= viewStart && cur <= viewEnd && (cur - viewStart) > 0.92 * span) {
           viewStart = clampViewStart(cur - 0.15 * span);
           syncTimelineDOMPositions();
+          timelineDirty = true;
+          overviewDirty = true;
         }
       }
 
-      updateHUD();
-      drawTimeline();
-      drawOverview();
+      if (hudDirty) {
+        updateHUD();
+      }
+      if (timelineDirty) {
+        drawTimeline();
+      }
+      if (overviewDirty) {
+        drawOverview();
+      }
+      lastDrawnTime = cur;
     }
     requestAnimationFrame(animLoop);
   }
@@ -1957,24 +2205,18 @@
     const kfs = state && state.media ? state.media.keyframes : null;
     if (!kfs || kfs.length === 0) return;
     const cur = getCurrentTime();
-    for (let i = kfs.length - 1; i >= 0; i--) {
-      if (kfs[i] < cur - 0.05) {
-        seekTo(kfs[i]);
-        return;
-      }
-    }
-    seekTo(kfs[0]);
+    let idx = lowerBoundKF(kfs, cur - 0.05) - 1;
+    if (idx < 0) idx = 0;
+    seekTo(kfs[idx]);
   });
 
   el.btnNextKF.addEventListener("click", () => {
     const kfs = state && state.media ? state.media.keyframes : null;
     if (!kfs || kfs.length === 0) return;
     const cur = getCurrentTime();
-    for (let i = 0; i < kfs.length; i++) {
-      if (kfs[i] > cur + 0.05) {
-        seekTo(kfs[i]);
-        return;
-      }
+    const idx = lowerBoundKF(kfs, cur + 0.050001);
+    if (idx < kfs.length) {
+      seekTo(kfs[idx]);
     }
   });
 
@@ -2506,10 +2748,13 @@
     if (!state || !p || p.seq !== state.loadSeq) return;
     if (p.kind === "audio") {
       audioTargetPct = Math.max(audioTargetPct, p.pct || 0);
+      markDirty(true, false, false);
     } else if (p.kind === "visual") {
       visualTargetPct = Math.max(visualTargetPct, p.pct || 0);
+      markDirty(true, false, false);
     } else if (p.kind === "keyframes") {
       keyframesTargetPct = Math.max(keyframesTargetPct, p.pct || 0);
+      markDirty(true, false, false);
     }
   };
 
@@ -2519,6 +2764,10 @@
     audioTargetPct = 100;
     audioDisplayPct = 100;
     state.waveform = payload.waveform;
+    if (typeof payload.waveVer === "number") {
+      state.waveVer = payload.waveVer;
+      ingestedWaveVer = payload.waveVer;
+    }
     ingestWaveform(payload.waveform);
     drawTimeline();
   };
@@ -2529,6 +2778,10 @@
     visualTargetPct = 100;
     visualDisplayPct = 100;
     state.visual = payload.visual;
+    if (typeof payload.visualVer === "number") {
+      state.visualVer = payload.visualVer;
+      ingestedVisualVer = payload.visualVer;
+    }
     ingestVisual(payload.visual);
     drawTimeline();
   };
@@ -2559,13 +2812,90 @@
     el.btnRevealFolder.classList.remove("hidden");
     el.modalTitle.textContent = "Lossless Export Complete";
 
+    const fmtPct = (ratio) => {
+      const clamped = Math.max(0, Math.min(100, ratio * 100));
+      if (clamped > 0 && clamped < 0.1) return "<0.1%";
+      return `${clamped.toFixed(1).replace(/\.0$/, "")}%`;
+    };
+
     const res = state && state.lastExport;
     if (res && res.files) {
+      const sourceDur = res.sourceDur || (state.media ? state.media.durationSec : 0);
+      const sourceBytes = res.sourceBytes || (state.media ? state.media.fileSize : 0);
+      const segs = (res.segments && res.segments.length > 0) ? res.segments : (state.segments || []);
+      const keptDur = res.files.reduce((acc, f) => acc + (f.dur || 0), 0);
+      const keptCount = segs.filter((s) => s.keep).length;
+      const droppedCount = segs.length - keptCount;
       const secStr = state.lastExportSec ? ` in ${state.lastExportSec.toFixed(2)}s` : "";
-      let html = `<div class="result-summary">✔ Wrote ${res.files.length} file${res.files.length > 1 ? "s" : ""}${secStr} (${fmtBytes(res.totalBytes)}, 0 re-encodes)</div>`;
+      const keptPctStr = sourceDur > 0 ? fmtPct(keptDur / sourceDur) : "";
+      const rateStr = (state.lastExportSec && state.lastExportSec > 0.01 && res.totalBytes > 0)
+        ? `${fmtBytes(res.totalBytes / state.lastExportSec)}/s`
+        : "";
+
+      let html = `<div class="result-summary">✔ Wrote ${res.files.length} file${res.files.length > 1 ? "s" : ""}${secStr} • 0 re-encodes</div>`;
+
+      html += `<div class="result-stats">`;
+      if (keptPctStr) {
+        html += `<div class="result-stat-chip is-accent"><strong>${keptPctStr}</strong><span>of original kept (${fmtTime(keptDur)} / ${fmtTime(sourceDur)})</span></div>`;
+      } else {
+        html += `<div class="result-stat-chip is-accent"><strong>${fmtTime(keptDur)}</strong><span>exported</span></div>`;
+      }
+      if (sourceBytes > 0) {
+        const sizePctStr = fmtPct(res.totalBytes / sourceBytes);
+        const saved = sourceBytes - res.totalBytes;
+        const savedNote = saved > 0 ? ` • ${fmtBytes(saved)} saved` : "";
+        html += `<div class="result-stat-chip"><strong>${fmtBytes(res.totalBytes)}</strong><span>of ${fmtBytes(sourceBytes)} (${sizePctStr}${savedNote})</span></div>`;
+      } else {
+        html += `<div class="result-stat-chip"><strong>${fmtBytes(res.totalBytes)}</strong><span>output size</span></div>`;
+      }
+      if (segs.length > 0) {
+        const segTxt = droppedCount > 0 ? `${keptCount} kept · ${droppedCount} dropped` : `${keptCount} kept`;
+        html += `<div class="result-stat-chip"><strong>${segs.length} zone${segs.length > 1 ? "s" : ""}</strong><span>(${segTxt})</span></div>`;
+      }
+      if (rateStr) {
+        html += `<div class="result-stat-chip"><strong>${rateStr}</strong><span>copy speed</span></div>`;
+      }
+      html += `</div>`;
+
+      const buildZoneBar = (f) => {
+        if (!segs.length || sourceDur <= 0) return "";
+        const isSplit = res.mode === "split" && typeof f.segEnd === "number" && f.segEnd > f.segStart;
+        let zHtml = `<div class="result-zone-bg" aria-hidden="true">`;
+        for (const s of segs) {
+          const wPct = Math.max(0.25, ((s.duration || Math.max(0, s.end - s.start)) / sourceDur) * 100);
+          let cls = s.keep ? "keep" : "drop";
+          if (isSplit && s.keep) {
+            const isTarget = Math.abs(s.start - f.segStart) < 0.05 && Math.abs(s.end - f.segEnd) < 0.05;
+            cls = isTarget ? "keep" : "keep-other";
+          }
+          zHtml += `<div class="result-zone ${cls}" style="width:${wPct.toFixed(4)}%"></div>`;
+        }
+        zHtml += `</div>`;
+        return zHtml;
+      };
+
       html += `<div class="result-list">`;
       for (const f of res.files) {
-        html += `<div class="result-item"><span class="result-item-name">${escapeHtml(f.name)}</span><span class="result-item-meta">${fmtTime(f.dur)} • ${fmtBytes(f.bytes)}</span></div>`;
+        const filePct = sourceDur > 0 ? fmtPct((f.dur || 0) / sourceDur) : "";
+        const hasRange = res.mode === "split" && typeof f.segEnd === "number" && f.segEnd > f.segStart;
+        const rangeBadge = hasRange ? `<span class="result-item-range">${fmtTime(f.segStart)}–${fmtTime(f.segEnd)}</span>` : "";
+        const metaParts = [
+          filePct ? `${fmtTime(f.dur)} (${filePct})` : fmtTime(f.dur),
+          fmtBytes(f.bytes),
+        ];
+        const titleParts = [
+          f.name,
+          hasRange ? `Range ${fmtTime(f.segStart)}–${fmtTime(f.segEnd)}` : null,
+          sourceDur > 0 ? `${filePct} of ${fmtTime(sourceDur)} original` : null,
+          fmtBytes(f.bytes),
+        ].filter(Boolean);
+        html += `<div class="result-item" title="${escapeHtml(titleParts.join(" • "))}">`
+          + buildZoneBar(f)
+          + `<div class="result-item-content">`
+          + `<div class="result-item-left"><span class="result-item-name">${escapeHtml(f.name)}</span>${rangeBadge}</div>`
+          + `<span class="result-item-meta">${metaParts.join(" • ")}</span>`
+          + `</div>`
+          + `</div>`;
       }
       html += `</div>`;
       el.exportResultArea.innerHTML = html;

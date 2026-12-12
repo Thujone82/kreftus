@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os/exec"
-	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -66,13 +65,7 @@ func extractVisualDeltaChunks(ctx context.Context, ffmpegPath string, media *Med
 		targetBins = 80
 	}
 
-	maxWorkers := runtime.NumCPU() / 2
-	if maxWorkers < 2 {
-		maxWorkers = 2
-	}
-	if maxWorkers > 6 {
-		maxWorkers = 6
-	}
+	maxWorkers := analysisMaxWorkers()
 
 	numChunks := 1
 	if forceChunks > 0 {
@@ -143,6 +136,22 @@ func extractVisualDeltaChunks(ctx context.Context, ffmpegPath string, media *Med
 		}
 		progressMu.Unlock()
 	}
+	reportFrames := func(delta int64) {
+		if delta <= 0 {
+			return
+		}
+		done := doneFrames.Add(delta)
+		if onProgress == nil {
+			return
+		}
+		progressMu.Lock()
+		if time.Since(lastEmit) >= 65*time.Millisecond {
+			pct := math.Min(96.0, 2.0+(float64(done)/expectedFramesTotal)*94.0)
+			onProgress(pct)
+			lastEmit = time.Now()
+		}
+		progressMu.Unlock()
+	}
 
 	type visualJob struct {
 		chunkIdx int
@@ -184,6 +193,7 @@ func extractVisualDeltaChunks(ctx context.Context, ffmpegPath string, media *Med
 
 	binDur := media.DurationSec / float64(targetBins)
 	preferNoKey := media.DurationSec > 600 && binDur >= 1.5
+	kfs := media.Keyframes
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
@@ -201,6 +211,42 @@ func extractVisualDeltaChunks(ctx context.Context, ffmpegPath string, media *Med
 				localBins := job.endIdx - job.startIdx
 				tStart := float64(job.startIdx) * binDur
 				chunkDur := float64(localBins) * binDur
+				tEnd := tStart + chunkDur
+
+				// Keyframe-aware fast path for >=25s clips with dense keyframes (<=2.25s avg GOP):
+				// decodes I-frames only without duplicating frames via fps=.
+				if media.DurationSec >= 25.0 {
+					if kfTimes, ok := chunkCanUseNoKey(kfs, tStart, tEnd); ok {
+						seekTime := 0.0
+						if kfTimes[0] > 0.02 {
+							seekTime = kfTimes[0] + 0.002
+						}
+						readDur := (tEnd + 0.05) - seekTime
+						weight := int64(math.Max(1, math.Round((chunkDur*sampleFPS)/float64(len(kfTimes)))))
+						dNoKey, sNoKey, fNoKey, errNK := decodeVisualNoKeyRange(
+							ctx, ffmpegPath, media.FilePath,
+							seekTime, readDur, tStart, chunkDur, localBins, kfTimes,
+							curFrame, prevFrame, func() { reportFrames(weight) },
+						)
+						if ctx.Err() != nil {
+							return
+						}
+						minKFExpected := len(kfTimes) / 2
+						if minKFExpected < 2 {
+							minKFExpected = 2
+						}
+						if errNK == nil && fNoKey >= minKFExpected {
+							for lb := 0; lb < localBins; lb++ {
+								rawDelta[job.startIdx+lb] = dNoKey[lb]
+								rawScene[job.startIdx+lb] = sNoKey[lb]
+							}
+							chunkFilled[job.chunkIdx] = true
+							totalFrames.Add(int64(fNoKey))
+							continue
+						}
+					}
+				}
+
 				leadSec := 0.0
 				if job.startIdx > 0 {
 					leadSec = 1.0 / sampleFPS
@@ -362,9 +408,16 @@ func decodeVisualRange(
 	curFrame, prevFrame []byte,
 	onFrame func(),
 ) ([]float64, []float64, int, error) {
+	if !acquireAnalysisSlot(ctx) {
+		return nil, nil, 0, ctx.Err()
+	}
+	defer releaseAnalysisSlot()
+
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
 		"-threads", "2",
+		"-skip_loop_filter", "all",
+		"-flags2", "fast",
 		"-err_detect", "ignore_err",
 	}
 	if seekTime > 0 {
@@ -438,7 +491,7 @@ func decodeVisualRange(
 			}
 		}
 
-		copy(prevFrame, curFrame)
+		prevFrame, curFrame = curFrame, prevFrame
 		prevHist = curHist
 		frameIdx++
 		if onFrame != nil {
@@ -455,6 +508,165 @@ func decodeVisualRange(
 	}
 	if waitErr != nil && frameIdx == 0 {
 		return localDelta, localScene, 0, fmt.Errorf("ffmpeg visual delta decode failed: %w", waitErr)
+	}
+	return localDelta, localScene, frameIdx, nil
+}
+
+func chunkCanUseNoKey(kfs []float64, tStart, tEnd float64) ([]float64, bool) {
+	if len(kfs) < 8 || tEnd <= tStart {
+		return nil, false
+	}
+	iStart := sort.Search(len(kfs), func(i int) bool { return kfs[i] >= tStart })
+	i0 := iStart
+	if i0 > 0 && (tStart-kfs[i0-1]) <= 3.5 {
+		i0--
+	}
+	i1 := sort.Search(len(kfs), func(i int) bool { return kfs[i] > tEnd+0.05 })
+	inChunk := i1 - iStart
+	if inChunk < 3 || i1-i0 < 4 {
+		return nil, false
+	}
+	span := kfs[i1-1] - kfs[i0]
+	if span <= 0 || span/float64(i1-i0-1) > 2.25 {
+		return nil, false
+	}
+	for i := i0 + 1; i < i1; i++ {
+		if kfs[i]-kfs[i-1] > 4.5 {
+			return nil, false
+		}
+	}
+	return kfs[i0:i1], true
+}
+
+func decodeVisualNoKeyRange(
+	ctx context.Context,
+	ffmpegPath, filePath string,
+	seekTime, readDur, tStart, chunkDur float64,
+	localBins int,
+	kfTimes []float64,
+	curFrame, prevFrame []byte,
+	onFrame func(),
+) ([]float64, []float64, int, error) {
+	if !acquireAnalysisSlot(ctx) {
+		return nil, nil, 0, ctx.Err()
+	}
+	defer releaseAnalysisSlot()
+
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-threads", "1",
+		"-skip_loop_filter", "all",
+		"-flags2", "fast",
+		"-err_detect", "ignore_err",
+		"-noaccurate_seek",
+	}
+	if seekTime > 0.001 {
+		args = append(args, "-ss", fmt.Sprintf("%.6f", seekTime))
+	}
+	if readDur > 0 {
+		args = append(args, "-t", fmt.Sprintf("%.6f", readDur))
+	}
+	args = append(args,
+		"-skip_frame", "nokey",
+		"-i", filePath,
+		"-an",
+		"-vsync", "passthrough",
+		"-vf", fmt.Sprintf("scale=%d:%d:flags=neighbor,format=rgb24", thumbW, thumbH),
+		"-f", "rawvideo",
+		"pipe:1",
+	)
+
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	hideSubprocessWindow(cmd)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, 0, fmt.Errorf("failed to start nokey visual decode: %w", err)
+	}
+
+	localDelta := make([]float64, localBins)
+	localScene := make([]float64, localBins)
+	var curHist [64]int
+	var prevHist [64]int
+
+	prevBin := 0
+	hasPrevBin := false
+	frameIdx := 0
+	var readErr error
+	for {
+		_, err := io.ReadFull(stdout, curFrame)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			break
+		}
+		if err != nil {
+			readErr = err
+			break
+		}
+
+		computeRGBHist64(curFrame, &curHist)
+
+		tCur := kfTimes[len(kfTimes)-1]
+		if frameIdx < len(kfTimes) {
+			tCur = kfTimes[frameIdx]
+		} else if len(kfTimes) >= 2 {
+			step := kfTimes[len(kfTimes)-1] - kfTimes[len(kfTimes)-2]
+			tCur = kfTimes[len(kfTimes)-1] + float64(frameIdx-(len(kfTimes)-1))*step
+		}
+
+		rel := tCur - tStart
+		curBin := int(math.Floor((rel / chunkDur) * float64(localBins)))
+		if curBin < 0 {
+			curBin = 0
+		} else if curBin >= localBins {
+			curBin = localBins - 1
+		}
+
+		if frameIdx > 0 {
+			mad := computeFrameMAD(prevFrame, curFrame)
+			hdiff := computeHistDiff(&prevHist, &curHist)
+			if rel >= -0.05 {
+				fillStart := curBin
+				if hdiff < 0.40 && hasPrevBin && prevBin < curBin {
+					fillStart = prevBin
+				}
+				for b := fillStart; b <= curBin; b++ {
+					if mad > localDelta[b] {
+						localDelta[b] = mad
+					}
+				}
+				if hdiff > localScene[curBin] {
+					localScene[curBin] = hdiff
+				}
+			}
+		}
+
+		if rel >= 0 {
+			prevBin = curBin
+			hasPrevBin = true
+		} else {
+			prevBin = 0
+			hasPrevBin = true
+		}
+		prevFrame, curFrame = curFrame, prevFrame
+		prevHist = curHist
+		frameIdx++
+		if onFrame != nil {
+			onFrame()
+		}
+	}
+
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil, nil, frameIdx, ctx.Err()
+	}
+	if readErr != nil {
+		return localDelta, localScene, frameIdx, readErr
+	}
+	if waitErr != nil && frameIdx == 0 {
+		return localDelta, localScene, 0, fmt.Errorf("ffmpeg nokey visual decode failed: %w", waitErr)
 	}
 	return localDelta, localScene, frameIdx, nil
 }

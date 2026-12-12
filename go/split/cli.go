@@ -116,7 +116,12 @@ func runCLI(args []string, out io.Writer) int {
 		return 1
 	}
 
-	media, err := ProbeMedia(ctx, tools.FFprobePath, absVideo)
+	var media *MediaInfo
+	if isMultiSeg || isWindow {
+		media, err = ProbeMediaVideoOnlyWithProgress(ctx, tools.FFprobePath, absVideo, nil)
+	} else {
+		media, err = ProbeMedia(ctx, tools.FFprobePath, absVideo)
+	}
 	if err != nil {
 		printCLIError(out, "Media Probe", err.Error())
 		return 1
@@ -295,7 +300,7 @@ func parseCLIArgs(args []string) (cliOptions, error) {
 }
 
 func runCLIInfo(ctx context.Context, out io.Writer, tools ToolStatus, videoPath string) int {
-	media, err := ProbeMedia(ctx, tools.FFprobePath, videoPath)
+	media, err := ProbeMediaVideoOnlyWithProgress(ctx, tools.FFprobePath, videoPath, nil)
 	if err != nil {
 		printCLIError(out, "Media Probe", err.Error())
 		return 1

@@ -25,6 +25,10 @@ var (
 	procShowWindow                    = user32.NewProc("ShowWindow")
 	procUpdateWindow                  = user32.NewProc("UpdateWindow")
 	procSetFocus                      = user32.NewProc("SetFocus")
+	procSetWindowPos                  = user32.NewProc("SetWindowPos")
+	procRedrawWindow                  = user32.NewProc("RedrawWindow")
+	procIsWindowVisible               = user32.NewProc("IsWindowVisible")
+	procGetForegroundWindow           = user32.NewProc("GetForegroundWindow")
 	procGetClientRect                 = user32.NewProc("GetClientRect")
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	procLoadImageW                    = user32.NewProc("LoadImageW")
@@ -51,6 +55,7 @@ const (
 	wmGetMinMaxInfo    = 0x0024
 	wmCopyGlobalData   = 0x0049
 	wmSetIcon          = 0x0080
+	wmNCActivate       = 0x0086
 	wmNCLButtonDown    = 0x00A1
 	wmMoving           = 0x0216
 	wmMove             = 0x0003
@@ -78,8 +83,19 @@ const (
 	mbIconError   = 0x00000010
 	idYes         = 6
 
-	msgfltAllow = 1
-	dwmDarkMode = 20 // DWMWA_USE_IMMERSIVE_DARK_MODE
+	msgfltAllow        = 1
+	dwmDarkModePre20H1 = 19 // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 1809–1909)
+	dwmDarkMode        = 20 // DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11)
+
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+
+	rdwInvalidate = 0x0001
+	rdwUpdateNow  = 0x0100
+	rdwFrame      = 0x0400
 )
 
 type winPoint struct {
@@ -148,7 +164,22 @@ func setWindowDarkMode(hwnd uintptr, dark bool) {
 	if dark {
 		val = 1
 	}
-	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmDarkMode, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	hr, _, _ := procDwmSetWindowAttribute.Call(hwnd, dwmDarkMode, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	if hr != 0 {
+		_, _, _ = procDwmSetWindowAttribute.Call(hwnd, dwmDarkModePre20H1, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	}
+	if vis, _, _ := procIsWindowVisible.Call(hwnd); vis != 0 {
+		_, _, _ = procSetWindowPos.Call(hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+		fg, _, _ := procGetForegroundWindow.Call()
+		var active uintptr
+		if fg == hwnd {
+			active = 1
+		}
+		// Force Windows 10/11 DWM non-client caption bar to repaint immediately without focus/resize toggle
+		_, _, _ = procDefWindowProcW.Call(hwnd, wmNCActivate, 0, 0)
+		_, _, _ = procDefWindowProcW.Call(hwnd, wmNCActivate, active, 0)
+		_, _, _ = procRedrawWindow.Call(hwnd, 0, 0, rdwInvalidate|rdwFrame|rdwUpdateNow)
+	}
 }
 
 func showMessageBoxError(title, text string) bool {

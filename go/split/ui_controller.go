@@ -36,10 +36,14 @@ type UISnapshot struct {
 	LoadError        string          `json:"loadError"`
 	LoadSeq          int64           `json:"loadSeq"`
 	FilePath         string          `json:"filePath"`
+	HasMedia         bool            `json:"hasMedia"`
+	MediaVer         int64           `json:"mediaVer"`
+	WaveVer          int64           `json:"waveVer"`
+	VisualVer        int64           `json:"visualVer"`
 	VideoURL         string          `json:"videoUrl"`
 	RemuxURL         string          `json:"remuxUrl"`
 	ScrubURL         string          `json:"scrubUrl"`
-	Media            *MediaInfo      `json:"media"`
+	Media            *MediaInfo      `json:"media,omitempty"`
 	Waveform         *AudioWaveform  `json:"waveform,omitempty"`
 	WaveformLoading  bool            `json:"waveformLoading"`
 	Visual           *VisualDelta    `json:"visual,omitempty"`
@@ -103,6 +107,9 @@ type splitApp struct {
 	loadingPhase     string
 	loadError        string
 	loadSeq          int64
+	mediaVer         int64
+	waveVer          int64
+	visualVer        int64
 	probeCancel      context.CancelFunc
 	loadCtx          context.Context
 	loadCancel       context.CancelFunc
@@ -167,11 +174,12 @@ func (a *splitApp) pushProgress(p ExportProgress) {
 	a.evalJS("window.__onExportProgress && window.__onExportProgress(" + string(raw) + ");")
 }
 
-func (a *splitApp) pushWaveform(seq int64, wf *AudioWaveform) {
+func (a *splitApp) pushWaveform(seq int64, waveVer int64, wf *AudioWaveform) {
 	payload := struct {
 		Seq      int64          `json:"seq"`
+		WaveVer  int64          `json:"waveVer"`
 		Waveform *AudioWaveform `json:"waveform"`
-	}{Seq: seq, Waveform: wf}
+	}{Seq: seq, WaveVer: waveVer, Waveform: wf}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -179,11 +187,12 @@ func (a *splitApp) pushWaveform(seq int64, wf *AudioWaveform) {
 	a.evalJS("window.__onSplitWaveform && window.__onSplitWaveform(" + string(raw) + ");")
 }
 
-func (a *splitApp) pushVisual(seq int64, vd *VisualDelta) {
+func (a *splitApp) pushVisual(seq int64, visualVer int64, vd *VisualDelta) {
 	payload := struct {
-		Seq    int64        `json:"seq"`
-		Visual *VisualDelta `json:"visual"`
-	}{Seq: seq, Visual: vd}
+		Seq       int64        `json:"seq"`
+		VisualVer int64        `json:"visualVer"`
+		Visual    *VisualDelta `json:"visual"`
+	}{Seq: seq, VisualVer: visualVer, Visual: vd}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -267,6 +276,14 @@ func (a *splitApp) cancelLoadAndExport() {
 }
 
 func (a *splitApp) snapshot() UISnapshot {
+	return a.snapshotWith(true)
+}
+
+func (a *splitApp) snapshotLite() UISnapshot {
+	return a.snapshotWith(false)
+}
+
+func (a *splitApp) snapshotWith(includeHeavy bool) UISnapshot {
 	cfg := a.settings.Get()
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -286,9 +303,10 @@ func (a *splitApp) snapshot() UISnapshot {
 		LoadingPhase:     a.loadingPhase,
 		LoadError:        a.loadError,
 		LoadSeq:          a.loadSeq,
-		Waveform:         a.waveform,
+		MediaVer:         a.mediaVer,
+		WaveVer:          a.waveVer,
+		VisualVer:        a.visualVer,
 		WaveformLoading:  a.waveformLoading,
-		Visual:           a.visual,
 		VisualLoading:    a.visualLoading,
 		KeyframesLoading: a.keyframesLoading,
 		Exporting:        a.exporting,
@@ -296,11 +314,18 @@ func (a *splitApp) snapshot() UISnapshot {
 		LastExport:       a.lastExport,
 		LastExportSec:    a.lastExportSec,
 	}
+	if includeHeavy {
+		snap.Waveform = a.waveform
+		snap.Visual = a.visual
+	}
 
 	if a.proj != nil && a.proj.Media != nil {
+		snap.HasMedia = true
 		snap.Mode = a.proj.Mode
 		snap.FilePath = a.proj.FilePath
-		snap.Media = a.proj.Media
+		if includeHeavy {
+			snap.Media = a.proj.Media
+		}
 		snap.Markers = append([]float64(nil), a.proj.Markers...)
 		snap.Segments = a.proj.Segments()
 		seqStr := strconv.FormatInt(a.loadSeq, 10)
@@ -340,10 +365,39 @@ func (a *splitApp) unloadMediaAndUnlock() {
 	a.lastExport = nil
 	a.lastExportSec = 0
 	a.loadSeq++
+	a.mediaVer++
+	a.waveVer++
+	a.visualVer++
 	a.mu.Unlock()
 
 	a.srv.ClearActiveVideo()
 	a.host.SetWindowTitle("Split")
+}
+
+func (a *splitApp) ensureToolsReady(cfg Settings) ToolStatus {
+	a.mu.Lock()
+	cur := a.tools
+	a.mu.Unlock()
+
+	if cur.Ready && cur.FFmpegPath != "" && cur.FFprobePath != "" {
+		ffOverride := strings.TrimSpace(cfg.FFmpegPath)
+		fpOverride := strings.TrimSpace(cfg.FFprobePath)
+		ffMatch := ffOverride == "" || ffOverride == cur.FFmpegPath || filepath.Dir(cur.FFmpegPath) == ffOverride
+		fpMatch := fpOverride == "" || fpOverride == cur.FFprobePath || filepath.Dir(cur.FFprobePath) == fpOverride
+		if ffMatch && fpMatch {
+			if st1, err1 := os.Stat(cur.FFmpegPath); err1 == nil && !st1.IsDir() {
+				if st2, err2 := os.Stat(cur.FFprobePath); err2 == nil && !st2.IsDir() {
+					return cur
+				}
+			}
+		}
+	}
+
+	fresh := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+	a.mu.Lock()
+	a.tools = fresh
+	a.mu.Unlock()
+	return fresh
 }
 
 func (a *splitApp) loadFileAsync(rawPath string) {
@@ -354,6 +408,9 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 
 	// Release any previously open file handles, background analysis, and active HTTP streams immediately.
 	a.srv.ClearActiveVideo()
+
+	cfg := a.settings.Get()
+	tools := a.ensureToolsReady(cfg)
 
 	a.mu.Lock()
 	if a.probeCancel != nil {
@@ -370,6 +427,9 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 	a.waveform = nil
 	a.visual = nil
 	a.loadSeq++
+	a.mediaVer++
+	a.waveVer++
+	a.visualVer++
 	probeSeq := a.loadSeq
 	a.loading = true
 	a.loadingFile = filepath.Base(absPath)
@@ -377,7 +437,6 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 	a.loadingPhase = "Opening video…"
 	a.loadError = ""
 	a.lastExport = nil
-	tools := FindMediaTools(a.settings.Get().FFmpegPath, a.settings.Get().FFprobePath)
 	a.tools = tools
 	a.mu.Unlock()
 
@@ -441,7 +500,7 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 
 		maybeEmitBackdrop(0)
 
-		media, err := ProbeMediaWithProgress(probeCtx, tools.FFprobePath, absPath, func(pct float64, kfs int, latestKFSec float64, phase string) {
+		media, err := ProbeMediaVideoOnlyWithProgress(probeCtx, tools.FFprobePath, absPath, func(pct float64, kfs int, latestKFSec float64, phase string) {
 			if probeCtx.Err() != nil {
 				return
 			}
@@ -489,6 +548,7 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 		a.loadCancel = loadCancel
 		a.probeCancel = nil
 		a.loadSeq++
+		a.mediaVer++
 		a.loading = false
 		a.loadingPct = 100
 		a.loadingPhase = ""
@@ -496,6 +556,8 @@ func (a *splitApp) loadFileAsync(rawPath string) {
 		a.proj = NewProject(absPath, media, cfg.ExportMode)
 		a.waveform = nil
 		a.visual = nil
+		a.waveVer++
+		a.visualVer++
 
 		var startAudio func()
 		if !media.HasAudio {
@@ -538,6 +600,7 @@ func (a *splitApp) prepareAudioJobLocked() func() {
 	absPath := a.proj.FilePath
 	media := a.proj.Media
 	a.waveform = nil
+	a.waveVer++
 	a.waveformLoading = true
 	return func() {
 		defer cancel()
@@ -561,6 +624,7 @@ func (a *splitApp) prepareVisualJobLocked() func() {
 	tools := a.tools
 	media := a.proj.Media
 	a.visual = nil
+	a.visualVer++
 	a.visualLoading = true
 	return func() {
 		defer cancel()
@@ -610,13 +674,16 @@ func (a *splitApp) startAudioAnalysis(ctx context.Context, seq, runID int64, too
 	}
 	a.mu.Lock()
 	stillCurrent := a.loadSeq == seq && a.audioRunID == runID
+	var wVer int64
 	if stillCurrent {
 		a.waveform = wf
+		a.waveVer++
+		wVer = a.waveVer
 		a.waveformLoading = false
 	}
 	a.mu.Unlock()
 	if stillCurrent {
-		a.pushWaveform(seq, wf)
+		a.pushWaveform(seq, wVer, wf)
 	}
 }
 
@@ -640,18 +707,21 @@ func (a *splitApp) startVisualAnalysis(ctx context.Context, seq, runID int64, to
 	}
 	a.mu.Lock()
 	stillCurrent := a.loadSeq == seq && a.visualRunID == runID
+	var vVer int64
 	if stillCurrent {
 		a.visual = vd
+		a.visualVer++
+		vVer = a.visualVer
 		a.visualLoading = false
 	}
 	a.mu.Unlock()
 	if stillCurrent {
-		a.pushVisual(seq, vd)
+		a.pushVisual(seq, vVer, vd)
 	}
 }
 
 func (a *splitApp) startKeyframesRefresh(ctx context.Context, seq, runID int64, tools ToolStatus, absPath string) {
-	media, err := ProbeMediaWithProgress(ctx, tools.FFprobePath, absPath, func(pct float64, kfs int, latestKFSec float64, phase string) {
+	media, err := ProbeMediaVideoOnlyWithProgress(ctx, tools.FFprobePath, absPath, func(pct float64, kfs int, latestKFSec float64, phase string) {
 		if ctx.Err() != nil {
 			return
 		}
@@ -671,6 +741,7 @@ func (a *splitApp) startKeyframesRefresh(ctx context.Context, seq, runID int64, 
 		a.keyframesLoading = false
 		if err == nil && media != nil && a.proj != nil {
 			a.proj.UpdateMediaPreservingCuts(media)
+			a.mediaVer++
 		} else if err != nil {
 			a.loadError = err.Error()
 		}
@@ -814,7 +885,7 @@ func (a *splitApp) registerBindings() {
 		return MarkerActionResult{
 			SnappedSec: snapped,
 			Changed:    added,
-			Snapshot:   a.snapshot(),
+			Snapshot:   a.snapshotLite(),
 		}, nil
 	})
 	a.bind("moveMarker", func(idx int, sec float64) (MarkerActionResult, error) {
@@ -828,7 +899,7 @@ func (a *splitApp) registerBindings() {
 		return MarkerActionResult{
 			SnappedSec: snapped,
 			Changed:    moved,
-			Snapshot:   a.snapshot(),
+			Snapshot:   a.snapshotLite(),
 		}, nil
 	})
 	a.bind("removeMarker", func(idx int) (UISnapshot, error) {
@@ -837,7 +908,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.RemoveMarker(idx)
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("clearMarkers", func() (UISnapshot, error) {
 		a.mu.Lock()
@@ -845,7 +916,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.ClearMarkers()
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("toggleSegment", func(segIdx int) (UISnapshot, error) {
 		a.mu.Lock()
@@ -853,7 +924,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.ToggleSegment(segIdx)
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setAllSegments", func(keep bool) (UISnapshot, error) {
 		a.mu.Lock()
@@ -861,7 +932,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.SetAllKeep(keep)
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("invertSegments", func() (UISnapshot, error) {
 		a.mu.Lock()
@@ -869,7 +940,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.InvertKeep()
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setMode", func(mode string) (UISnapshot, error) {
 		if mode != "split" {
@@ -881,7 +952,7 @@ func (a *splitApp) registerBindings() {
 			a.proj.SetMode(mode)
 		}
 		a.mu.Unlock()
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setTheme", func(theme string) (UISnapshot, error) {
 		if theme != "light" {
@@ -891,11 +962,11 @@ func (a *splitApp) registerBindings() {
 		a.runOnUIThreadSync(func() {
 			a.host.ApplyTheme(theme)
 		})
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setSkipDropped", func(enabled bool) (UISnapshot, error) {
 		a.settings.Update(func(s *Settings) { s.SkipDropped = enabled })
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setShowAudio", func(enabled bool) (UISnapshot, error) {
 		a.settings.Update(func(s *Settings) { s.ShowAudio = enabled })
@@ -910,7 +981,7 @@ func (a *splitApp) registerBindings() {
 				go startAudio()
 			}
 		}
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setShowVisual", func(enabled bool) (UISnapshot, error) {
 		a.settings.Update(func(s *Settings) { s.ShowVisual = enabled })
@@ -925,16 +996,11 @@ func (a *splitApp) registerBindings() {
 				go startVisual()
 			}
 		}
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("refreshAnalysis", func(target string) (UISnapshot, error) {
 		cfg := a.settings.Get()
-		if !a.tools.Ready {
-			tools := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
-			a.mu.Lock()
-			a.tools = tools
-			a.mu.Unlock()
-		}
+		a.ensureToolsReady(cfg)
 
 		wantKF := target == "keyframes" || target == "all"
 		wantAudio := target == "audio" || target == "all"
@@ -969,12 +1035,12 @@ func (a *splitApp) registerBindings() {
 		for _, j := range jobs {
 			go j()
 		}
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("setTimelineScale", func(scale float64) (UISnapshot, error) {
 		clamped := ClampTimelineScale(scale)
 		a.settings.Update(func(s *Settings) { s.TimelineScale = clamped })
-		return a.snapshot(), nil
+		return a.snapshotLite(), nil
 	})
 	a.bind("exportVideo", func() (bool, error) {
 		return a.startExportFlow()

@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image/jpeg"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestServerScrubAndMime(t *testing.T) {
@@ -200,5 +204,79 @@ func TestServerRPCEndpoint(t *testing.T) {
 	want := `{"echo":{"id":7}}`
 	if string(got) != want {
 		t.Fatalf("POST /rpc body = %q, want %q", string(got), want)
+	}
+}
+
+func TestScrubCacheLRUByteBudgetAndSingleFlight(t *testing.T) {
+	srv, err := startMediaServer("")
+	if err != nil {
+		t.Fatalf("startMediaServer err: %v", err)
+	}
+	defer srv.Close()
+
+	// Part 1: Verify 8 MiB byte budget & LRU eviction order
+	chunk := make([]byte, 1024*1024) // 1 MiB
+	chunk[0], chunk[1] = 0xFF, 0xD8
+
+	srv.scrubMu.Lock()
+	for i := 0; i < 10; i++ {
+		srv.putScrubCacheLocked(scrubKey{videoPath: "v.mp4", ms: int64(i * 1000)}, chunk)
+	}
+	if srv.scrubCacheBytes > maxScrubCacheBytes {
+		srv.scrubMu.Unlock()
+		t.Fatalf("scrubCacheBytes = %d, exceeds max %d", srv.scrubCacheBytes, maxScrubCacheBytes)
+	}
+	if len(srv.scrubCache) != 8 || srv.scrubCache[0].key.ms != 2000 {
+		srv.scrubMu.Unlock()
+		t.Fatalf("unexpected LRU state after byte-budget eviction: len=%d firstMs=%v", len(srv.scrubCache), srv.scrubCache[0].key.ms)
+	}
+	srv.scrubMu.Unlock()
+
+	// Part 2: Verify single-flight deduplication on concurrent /scrub misses
+	var extractCalls atomic.Int32
+	fakeJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0xFF, 0xD9}
+	srv.mu.Lock()
+	srv.scrubExtractFn = func(_ context.Context, _, _ string, _ float64, _ bool) ([]byte, error) {
+		extractCalls.Add(1)
+		time.Sleep(45 * time.Millisecond)
+		return fakeJPEG, nil
+	}
+	srv.mu.Unlock()
+	srv.SetActiveVideo("fake.mp4", "h264")
+
+	const nReq = 6
+	results := make([][]byte, nReq)
+	errs := make([]error, nReq)
+	var wg sync.WaitGroup
+	for i := 0; i < nReq; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp, rErr := http.Get(srv.baseURL + "/scrub?t=12.345")
+			if rErr != nil {
+				errs[idx] = rErr
+				return
+			}
+			defer resp.Body.Close()
+			body, rErr := io.ReadAll(resp.Body)
+			if rErr != nil {
+				errs[idx] = rErr
+				return
+			}
+			results[idx] = body
+		}(i)
+	}
+	wg.Wait()
+
+	for i, rErr := range errs {
+		if rErr != nil {
+			t.Fatalf("request %d failed: %v", i, rErr)
+		}
+		if !bytes.Equal(results[i], fakeJPEG) {
+			t.Fatalf("request %d returned unexpected body len=%d", i, len(results[i]))
+		}
+	}
+	if got := extractCalls.Load(); got != 1 {
+		t.Fatalf("single-flight extractCalls = %d, want 1", got)
 	}
 }

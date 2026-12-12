@@ -210,7 +210,7 @@ func runGUI(preloadPath string) error {
 	chromium.SetPermission(edge.CoreWebView2PermissionKindClipboardRead, edge.CoreWebView2PermissionStateAllow)
 	host.chromium = chromium
 
-	if err := host.createHostWindow("Split", 1240, 800); err != nil {
+	if err := host.createHostWindow("Split", 1240, 800, cfg.Theme != "light"); err != nil {
 		return err
 	}
 	if !chromium.Embed(host.hwnd) {
@@ -272,7 +272,7 @@ func runGUI(preloadPath string) error {
 	return nil
 }
 
-func (h *winHost) createHostWindow(title string, width, height uint) error {
+func (h *winHost) createHostWindow(title string, width, height uint, dark bool) error {
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	iconBig := loadSplitIcon(hInst, iconBig)
 	iconSm := loadSplitIcon(hInst, iconSmall)
@@ -329,6 +329,7 @@ func (h *winHost) createHostWindow(title string, width, height uint) error {
 	splitWndMap[hwnd] = h
 	splitWndMu.Unlock()
 
+	setWindowDarkMode(hwnd, dark)
 	_, _, _ = procShowWindow.Call(hwnd, swShow)
 	_, _, _ = procUpdateWindow.Call(hwnd)
 	_, _, _ = procSetFocus.Call(hwnd)

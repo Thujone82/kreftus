@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +13,43 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+var (
+	analysisSemOnce sync.Once
+	analysisSem     chan struct{}
+)
+
+func analysisMaxWorkers() int {
+	w := runtime.NumCPU() / 2
+	if w < 2 {
+		w = 2
+	}
+	if w > 6 {
+		w = 6
+	}
+	return w
+}
+
+func getAnalysisSem() chan struct{} {
+	analysisSemOnce.Do(func() {
+		analysisSem = make(chan struct{}, analysisMaxWorkers())
+	})
+	return analysisSem
+}
+
+func acquireAnalysisSlot(ctx context.Context) bool {
+	sem := getAnalysisSem()
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func releaseAnalysisSlot() {
+	<-getAnalysisSem()
+}
 
 // AnalysisProgressFunc reports 0..100 completion percentage during background audio/visual analysis.
 type AnalysisProgressFunc func(pct float64)
@@ -56,13 +92,7 @@ func extractAudioWaveformChunks(ctx context.Context, ffmpegPath, filePath string
 		targetBins = 4800
 	}
 
-	maxWorkers := runtime.NumCPU() / 2
-	if maxWorkers < 2 {
-		maxWorkers = 2
-	}
-	if maxWorkers > 6 {
-		maxWorkers = 6
-	}
+	maxWorkers := analysisMaxWorkers()
 
 	numChunks := 1
 	if forceChunks > 0 {
@@ -299,8 +329,13 @@ func decodeAudioRange(
 
 	args := []string{
 		"-hide_banner", "-loglevel", "error",
+		"-threads", "1",
 		"-err_detect", "ignore_err",
 	}
+	if !acquireAnalysisSlot(ctx) {
+		return nil, nil, nil, nil, 0, ctx.Err()
+	}
+	defer releaseAnalysisSlot()
 	if tStart > 0 {
 		args = append(args, "-ss", fmt.Sprintf("%.6f", tStart))
 	}
@@ -382,37 +417,7 @@ func decodeAudioRange(
 		}
 	}
 
-	processSample := func(sample int16) {
-		v := float64(sample) / 32768.0
-		av := math.Abs(v)
-		if av > binPeak {
-			binPeak = av
-		}
-		binSumSq += v * v
-
-		hpY = hpAlpha * (hpY + v - prevRaw)
-		prevRaw = v
-		lpY = lpY + lpAlpha*(hpY-lpY)
-		binBandSumSq += lpY * lpY
-
-		if av > 0.002 {
-			var s int8 = 1
-			if v < 0 {
-				s = -1
-			}
-			if prevSign != 0 && s != prevSign {
-				binCrossings++
-			}
-			prevSign = s
-		}
-
-		binCount++
-		sampleIdx++
-		if sampleIdx >= nextBinSampleEnd && localBin < chunkBins-1 {
-			flushLocalBin()
-		}
-	}
-
+	const invSampleScale = 1.0 / 32768.0
 	var readErr error
 	var chunkSamples int64
 	for {
@@ -421,15 +426,69 @@ func decodeAudioRange(
 			data := buf[:n]
 			idx := 0
 			if hasLeftover {
-				sample := int16(binary.LittleEndian.Uint16([]byte{leftover, data[0]}))
-				processSample(sample)
+				sample := int16(uint16(leftover) | (uint16(data[0]) << 8))
+				v := float64(sample) * invSampleScale
+				av := v
+				if av < 0 {
+					av = -av
+				}
+				if av > binPeak {
+					binPeak = av
+				}
+				binSumSq += v * v
+				hpY = hpAlpha * (hpY + v - prevRaw)
+				prevRaw = v
+				lpY = lpY + lpAlpha*(hpY-lpY)
+				binBandSumSq += lpY * lpY
+				if av > 0.002 {
+					var s int8 = 1
+					if v < 0 {
+						s = -1
+					}
+					if prevSign != 0 && s != prevSign {
+						binCrossings++
+					}
+					prevSign = s
+				}
+				binCount++
+				sampleIdx++
+				if sampleIdx >= nextBinSampleEnd && localBin < chunkBins-1 {
+					flushLocalBin()
+				}
 				chunkSamples++
 				hasLeftover = false
 				idx = 1
 			}
 			for idx+1 < len(data) {
-				sample := int16(binary.LittleEndian.Uint16(data[idx : idx+2]))
-				processSample(sample)
+				sample := int16(uint16(data[idx]) | (uint16(data[idx+1]) << 8))
+				v := float64(sample) * invSampleScale
+				av := v
+				if av < 0 {
+					av = -av
+				}
+				if av > binPeak {
+					binPeak = av
+				}
+				binSumSq += v * v
+				hpY = hpAlpha * (hpY + v - prevRaw)
+				prevRaw = v
+				lpY = lpY + lpAlpha*(hpY-lpY)
+				binBandSumSq += lpY * lpY
+				if av > 0.002 {
+					var s int8 = 1
+					if v < 0 {
+						s = -1
+					}
+					if prevSign != 0 && s != prevSign {
+						binCrossings++
+					}
+					prevSign = s
+				}
+				binCount++
+				sampleIdx++
+				if sampleIdx >= nextBinSampleEnd && localBin < chunkBins-1 {
+					flushLocalBin()
+				}
 				chunkSamples++
 				idx += 2
 			}

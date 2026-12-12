@@ -18,19 +18,33 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed web/index.html web/app.css web/app.js
 var webAssets embed.FS
 
-type scrubCacheEntry struct {
+type scrubKey struct {
 	videoPath string
 	ms        int64
 	exact     bool
-	jpeg      []byte
 }
 
-const maxScrubCacheEntries = 96
+type scrubCacheEntry struct {
+	key  scrubKey
+	jpeg []byte
+}
+
+type scrubInFlightCall struct {
+	done chan struct{}
+	data []byte
+	err  error
+}
+
+const (
+	maxScrubCacheEntries = 96
+	maxScrubCacheBytes   = 8 * 1024 * 1024
+)
 
 type mediaServer struct {
 	token    string
@@ -46,8 +60,11 @@ type mediaServer struct {
 	streamCtx    context.Context
 	streamCancel context.CancelFunc
 
-	scrubMu    sync.Mutex
-	scrubCache []scrubCacheEntry
+	scrubMu         sync.Mutex
+	scrubCache      []scrubCacheEntry
+	scrubCacheBytes int
+	scrubInFlight   map[scrubKey]*scrubInFlightCall
+	scrubExtractFn  func(ctx context.Context, ffmpegPath, videoPath string, tSec float64, exact bool) ([]byte, error)
 }
 
 func mergeCancelContexts(a, b context.Context) (context.Context, context.CancelFunc) {
@@ -92,12 +109,13 @@ func startMediaServer(ffmpegPath string) (*mediaServer, error) {
 
 	streamCtx, streamCancel := context.WithCancel(context.Background())
 	ms := &mediaServer{
-		token:        token,
-		baseURL:      fmt.Sprintf("http://%s/s/%s", ln.Addr().String(), token),
-		listener:     ln,
-		ffmpegPath:   ffmpegPath,
-		streamCtx:    streamCtx,
-		streamCancel: streamCancel,
+		token:         token,
+		baseURL:       fmt.Sprintf("http://%s/s/%s", ln.Addr().String(), token),
+		listener:      ln,
+		ffmpegPath:    ffmpegPath,
+		streamCtx:     streamCtx,
+		streamCancel:  streamCancel,
+		scrubInFlight: make(map[scrubKey]*scrubInFlightCall),
 	}
 
 	mux := http.NewServeMux()
@@ -141,6 +159,7 @@ func (ms *mediaServer) ClearActiveVideo() {
 
 	ms.scrubMu.Lock()
 	ms.scrubCache = nil
+	ms.scrubCacheBytes = 0
 	ms.scrubMu.Unlock()
 }
 
@@ -156,6 +175,7 @@ func (ms *mediaServer) SetActiveVideo(path, videoCodec string) {
 
 	ms.scrubMu.Lock()
 	ms.scrubCache = nil
+	ms.scrubCacheBytes = 0
 	ms.scrubMu.Unlock()
 }
 
@@ -286,14 +306,77 @@ func (ms *mediaServer) handleVideo(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r.WithContext(reqCtx), st.Name(), st.ModTime(), ctxReadSeeker{f: f, ctx: reqCtx})
 }
 
+func (ms *mediaServer) putScrubCacheLocked(key scrubKey, data []byte) {
+	for i := len(ms.scrubCache) - 1; i >= 0; i-- {
+		if ms.scrubCache[i].key == key {
+			ms.scrubCacheBytes -= len(ms.scrubCache[i].jpeg)
+			ms.scrubCache = append(ms.scrubCache[:i], ms.scrubCache[i+1:]...)
+			break
+		}
+	}
+	ms.scrubCache = append(ms.scrubCache, scrubCacheEntry{
+		key:  key,
+		jpeg: data,
+	})
+	ms.scrubCacheBytes += len(data)
+	for len(ms.scrubCache) > maxScrubCacheEntries || (ms.scrubCacheBytes > maxScrubCacheBytes && len(ms.scrubCache) > 1) {
+		ms.scrubCacheBytes -= len(ms.scrubCache[0].jpeg)
+		copy(ms.scrubCache, ms.scrubCache[1:])
+		ms.scrubCache[len(ms.scrubCache)-1] = scrubCacheEntry{}
+		ms.scrubCache = ms.scrubCache[:len(ms.scrubCache)-1]
+	}
+}
+
+func extractScrubFrame(ctx context.Context, ffmpegPath, videoPath string, tSec float64, exactMode bool) ([]byte, error) {
+	args := []string{
+		"-hide_banner", "-loglevel", "error",
+		"-threads", "2",
+		"-err_detect", "ignore_err",
+	}
+	if !exactMode {
+		args = append(args, "-noaccurate_seek")
+		if tSec > 0.001 {
+			args = append(args, "-ss", strconv.FormatFloat(tSec+0.005, 'f', 6, 64))
+		}
+		args = append(args, "-skip_frame", "nokey")
+	} else if tSec > 0.001 {
+		args = append(args, "-ss", strconv.FormatFloat(tSec, 'f', 6, 64))
+	}
+	args = append(args,
+		"-i", videoPath,
+		"-an",
+		"-frames:v", "1",
+		"-vf", "scale='min(960,iw)':-2:flags=fast_bilinear",
+		"-f", "image2",
+		"-c:v", "mjpeg",
+		"-q:v", "5",
+		"pipe:1",
+	)
+
+	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
+	hideSubprocessWindow(cmd)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	data := stdout.Bytes()
+	if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("empty or invalid jpeg scrub frame")
+	}
+	return data, nil
+}
+
 func (ms *mediaServer) handleScrub(w http.ResponseWriter, r *http.Request) {
 	ms.mu.RLock()
 	p := ms.videoPath
 	ffmpegPath := ms.ffmpegPath
 	sCtx := ms.streamCtx
+	customFn := ms.scrubExtractFn
 	ms.mu.RUnlock()
 
-	if p == "" || ffmpegPath == "" {
+	if p == "" || (ffmpegPath == "" && customFn == nil) {
 		http.Error(w, "scrub unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -308,13 +391,21 @@ func (ms *mediaServer) handleScrub(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	exact := r.URL.Query().Get("exact") == "1"
-	msKey := int64(math.Round(tSec * 1000))
+	key := scrubKey{
+		videoPath: p,
+		ms:        int64(math.Round(tSec * 1000)),
+		exact:     exact,
+	}
 
 	ms.scrubMu.Lock()
 	for i := len(ms.scrubCache) - 1; i >= 0; i-- {
-		e := ms.scrubCache[i]
-		if e.videoPath == p && e.ms == msKey && e.exact == exact {
-			cached := e.jpeg
+		if ms.scrubCache[i].key == key {
+			cached := ms.scrubCache[i].jpeg
+			if i != len(ms.scrubCache)-1 {
+				e := ms.scrubCache[i]
+				copy(ms.scrubCache[i:], ms.scrubCache[i+1:])
+				ms.scrubCache[len(ms.scrubCache)-1] = e
+			}
 			ms.scrubMu.Unlock()
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Header().Set("Cache-Control", "no-store")
@@ -322,72 +413,64 @@ func (ms *mediaServer) handleScrub(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if ms.scrubInFlight == nil {
+		ms.scrubInFlight = make(map[scrubKey]*scrubInFlightCall)
+	}
+	if existing, ok := ms.scrubInFlight[key]; ok {
+		ms.scrubMu.Unlock()
+		select {
+		case <-existing.done:
+		case <-reqCtx.Done():
+			http.Error(w, reqCtx.Err().Error(), http.StatusRequestTimeout)
+			return
+		}
+		if existing.err != nil {
+			http.Error(w, existing.err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(existing.data)
+		return
+	}
+
+	call := &scrubInFlightCall{done: make(chan struct{})}
+	ms.scrubInFlight[key] = call
 	ms.scrubMu.Unlock()
 
-	extractFrame := func(exactMode bool) ([]byte, error) {
-		args := []string{
-			"-hide_banner", "-loglevel", "error",
-			"-threads", "2",
-			"-err_detect", "ignore_err",
+	// Derive extraction context from active stream context with bounded timeout so a cancelled caller
+	// does not abort shared work for concurrent waiters on the same key.
+	workCtx, workCancel := context.WithTimeout(sCtx, 15*time.Second)
+	var data []byte
+	var err error
+	if customFn != nil {
+		data, err = customFn(workCtx, ffmpegPath, p, tSec, exact)
+	} else {
+		data, err = extractScrubFrame(workCtx, ffmpegPath, p, tSec, exact)
+		if err != nil && !exact && workCtx.Err() == nil {
+			data, err = extractScrubFrame(workCtx, ffmpegPath, p, tSec, true)
 		}
-		if !exactMode {
-			args = append(args, "-noaccurate_seek")
-			if tSec > 0.001 {
-				args = append(args, "-ss", strconv.FormatFloat(tSec+0.005, 'f', 6, 64))
-			}
-			args = append(args, "-skip_frame", "nokey")
-		} else if tSec > 0.001 {
-			args = append(args, "-ss", strconv.FormatFloat(tSec, 'f', 6, 64))
-		}
-		args = append(args,
-			"-i", p,
-			"-an",
-			"-frames:v", "1",
-			"-vf", "scale='min(960,iw)':-2:flags=fast_bilinear",
-			"-f", "image2",
-			"-c:v", "mjpeg",
-			"-q:v", "5",
-			"pipe:1",
-		)
-
-		cmd := exec.CommandContext(reqCtx, ffmpegPath, args...)
-		hideSubprocessWindow(cmd)
-		var stdout bytes.Buffer
-		cmd.Stdout = &stdout
-		err := cmd.Run()
-		data := stdout.Bytes()
-		if len(data) < 2 || data[0] != 0xFF || data[1] != 0xD8 {
-			if err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("empty or invalid jpeg scrub frame")
-		}
-		return data, nil
 	}
+	workCancel()
 
-	data, err := extractFrame(exact)
-	if err != nil && !exact && reqCtx.Err() == nil {
-		data, err = extractFrame(true)
+	call.data = data
+	call.err = err
+
+	ms.scrubMu.Lock()
+	delete(ms.scrubInFlight, key)
+	ms.mu.RLock()
+	stillActive := ms.videoPath == p
+	ms.mu.RUnlock()
+	if err == nil && stillActive && len(data) > 0 {
+		ms.putScrubCacheLocked(key, data)
 	}
+	close(call.done)
+	ms.scrubMu.Unlock()
+
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	ms.scrubMu.Lock()
-	if ms.videoPath == p {
-		ms.scrubCache = append(ms.scrubCache, scrubCacheEntry{
-			videoPath: p,
-			ms:        msKey,
-			exact:     exact,
-			jpeg:      data,
-		})
-		if len(ms.scrubCache) > maxScrubCacheEntries {
-			copy(ms.scrubCache, ms.scrubCache[1:])
-			ms.scrubCache = ms.scrubCache[:maxScrubCacheEntries]
-		}
-	}
-	ms.scrubMu.Unlock()
 
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "no-store")

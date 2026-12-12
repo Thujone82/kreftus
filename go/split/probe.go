@@ -220,11 +220,21 @@ type LoadProgressFunc func(pct float64, keyframesFound int, latestKFSec float64,
 
 // ProbeMedia inspects stream metadata and scans packet keyframes via ffprobe.
 func ProbeMedia(ctx context.Context, ffprobePath, filePath string) (*MediaInfo, error) {
-	return ProbeMediaWithProgress(ctx, ffprobePath, filePath, nil)
+	return probeMedia(ctx, ffprobePath, filePath, false, nil)
 }
 
-// ProbeMediaWithProgress is like ProbeMedia but reports streaming progress updates.
+// ProbeMediaWithProgress is like ProbeMedia but reports streaming progress updates across all streams.
 func ProbeMediaWithProgress(ctx context.Context, ffprobePath, filePath string, onProgress LoadProgressFunc) (*MediaInfo, error) {
+	return probeMedia(ctx, ffprobePath, filePath, false, onProgress)
+}
+
+// ProbeMediaVideoOnlyWithProgress inspects stream headers and scans only the primary video stream's
+// packets for keyframe indexing, skipping audio/subtitle packet parsing when CumBytes balance splits aren't needed.
+func ProbeMediaVideoOnlyWithProgress(ctx context.Context, ffprobePath, filePath string, onProgress LoadProgressFunc) (*MediaInfo, error) {
+	return probeMedia(ctx, ffprobePath, filePath, true, onProgress)
+}
+
+func probeMedia(ctx context.Context, ffprobePath, filePath string, videoOnly bool, onProgress LoadProgressFunc) (*MediaInfo, error) {
 	if ffprobePath == "" {
 		return nil, fmt.Errorf("ffprobe is required on PATH")
 	}
@@ -244,6 +254,21 @@ func ProbeMediaWithProgress(ctx context.Context, ffprobePath, filePath string, o
 		onProgress(5, 0, 0, "Reading stream headers…")
 	}
 
+	if info, ok := tryProbeMP4(absPath, stat.Size(), videoOnly); ok {
+		if onProgress != nil {
+			lastKF := 0.0
+			if len(info.Keyframes) > 0 {
+				lastKF = info.Keyframes[len(info.Keyframes)-1]
+			}
+			onProgress(100, len(info.Keyframes), lastKF, "Ready")
+		}
+		return info, nil
+	}
+
+	return probeMediaFFprobe(ctx, ffprobePath, absPath, stat.Size(), videoOnly, onProgress)
+}
+
+func probeMediaFFprobe(ctx context.Context, ffprobePath, absPath string, fileSize int64, videoOnly bool, onProgress LoadProgressFunc) (*MediaInfo, error) {
 	// Step 1: JSON metadata probe
 	metaCmd := exec.CommandContext(ctx, ffprobePath,
 		"-v", "error",
@@ -268,7 +293,7 @@ func ProbeMediaWithProgress(ctx context.Context, ffprobePath, filePath string, o
 	info := &MediaInfo{
 		FilePath: absPath,
 		FileName: filepath.Base(absPath),
-		FileSize: stat.Size(),
+		FileSize: fileSize,
 	}
 
 	var hasVideo bool
@@ -321,8 +346,8 @@ func ProbeMediaWithProgress(ctx context.Context, ffprobePath, filePath string, o
 		onProgress(12, 0, 0, "Indexing keyframes…")
 	}
 
-	// Step 2: Fast zero-decode packet scan for keyframes + cumulative packet byte sizes
-	records, cumBytes, err := scanPacketKeyframes(ctx, ffprobePath, absPath, videoStreamIdx, info.StartTimeSec, stat.Size(), info.DurationSec, info.FPS, onProgress)
+	// Step 2: Fast zero-decode packet scan for keyframes (+ cumulative packet byte sizes when needed)
+	records, cumBytes, err := scanPacketKeyframes(ctx, ffprobePath, absPath, videoStreamIdx, videoOnly, info.StartTimeSec, fileSize, info.DurationSec, info.FPS, onProgress)
 	if err != nil {
 		return nil, err
 	}
@@ -385,13 +410,21 @@ func ProbeMediaWithProgress(ctx context.Context, ffprobePath, filePath string, o
 	return info, nil
 }
 
-func scanPacketKeyframes(ctx context.Context, ffprobePath, absPath string, videoStreamIdx int, startTimeSec float64, fileSize int64, durationSec, fps float64, onProgress LoadProgressFunc) ([]KeyframeRecord, int64, error) {
-	cmd := exec.CommandContext(ctx, ffprobePath,
+func scanPacketKeyframes(ctx context.Context, ffprobePath, absPath string, videoStreamIdx int, videoOnly bool, startTimeSec float64, fileSize int64, durationSec, fps float64, onProgress LoadProgressFunc) ([]KeyframeRecord, int64, error) {
+	args := []string{
 		"-v", "error",
-		"-show_entries", "packet=codec_type,stream_index,pts_time,dts_time,size,flags",
+	}
+	entries := "packet=codec_type,stream_index,pts_time,dts_time,size,flags"
+	if videoOnly {
+		args = append(args, "-select_streams", "v:0")
+		entries = "packet=pts_time,dts_time,flags"
+	}
+	args = append(args,
+		"-show_entries", entries,
 		"-of", "csv=p=0",
 		absPath,
 	)
+	cmd := exec.CommandContext(ctx, ffprobePath, args...)
 	hideSubprocessWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -405,7 +438,16 @@ func scanPacketKeyframes(ctx context.Context, ffprobePath, absPath string, video
 		return nil, 0, err
 	}
 
-	records, cumBytes, scanErr := extractKeyframeRecordsFromCSV(stdout, videoStreamIdx, startTimeSec, durationSec, fps, fileSize, onProgress)
+	var (
+		records  []KeyframeRecord
+		cumBytes int64
+		scanErr  error
+	)
+	if videoOnly {
+		records, scanErr = extractVideoOnlyKeyframesFromCSV(stdout, startTimeSec, durationSec, fps, onProgress)
+	} else {
+		records, cumBytes, scanErr = extractKeyframeRecordsFromCSVMode(stdout, videoStreamIdx, false, startTimeSec, durationSec, fps, fileSize, onProgress)
+	}
 	waitErr := cmd.Wait()
 	if scanErr != nil {
 		return nil, 0, scanErr
@@ -416,11 +458,266 @@ func scanPacketKeyframes(ctx context.Context, ffprobePath, absPath string, video
 	return records, cumBytes, nil
 }
 
-func extractKeyframeRecordsFromCSV(r io.Reader, videoStreamIdx int, startTimeSec, durationSec, fps float64, fileSize int64, onProgress LoadProgressFunc) ([]KeyframeRecord, int64, error) {
+var videoCodecBytes = []byte("video")
+
+func trimASCIIBytes(b []byte) []byte {
+	start := 0
+	for start < len(b) && b[start] <= ' ' {
+		start++
+	}
+	end := len(b)
+	for end > start && b[end-1] <= ' ' {
+		end--
+	}
+	return b[start:end]
+}
+
+func parseASCIIInt64(raw []byte) (int64, bool) {
+	b := trimASCIIBytes(raw)
+	if len(b) == 0 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	switch b[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= len(b) {
+		return 0, false
+	}
+	var val int64
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if val > (math.MaxInt64-9)/10 {
+			v, err := strconv.ParseInt(string(b), 10, 64)
+			return v, err == nil
+		}
+		val = val*10 + int64(c-'0')
+	}
+	if neg {
+		val = -val
+	}
+	return val, true
+}
+
+var pow10Neg = [16]float64{
+	1e0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7,
+	1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15,
+}
+
+func parseProbeFloatBytes(raw []byte) (float64, bool) {
+	b := trimASCIIBytes(raw)
+	if len(b) == 0 {
+		return 0, false
+	}
+	if len(b) == 3 && (b[0] == 'N' || b[0] == 'n') && b[1] == '/' && (b[2] == 'A' || b[2] == 'a') {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	switch b[0] {
+	case '-':
+		neg = true
+		i = 1
+	case '+':
+		i = 1
+	}
+	if i >= len(b) {
+		return 0, false
+	}
+	var mant uint64
+	fracDigits := 0
+	digits := 0
+	seenDot := false
+	for ; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			if digits >= 15 {
+				v, err := strconv.ParseFloat(string(b), 64)
+				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+					return 0, false
+				}
+				return v, true
+			}
+			mant = mant*10 + uint64(c-'0')
+			digits++
+			if seenDot {
+				fracDigits++
+			}
+			continue
+		}
+		if c == '.' && !seenDot {
+			seenDot = true
+			continue
+		}
+		if c == 'e' || c == 'E' {
+			v, err := strconv.ParseFloat(string(b), 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				return 0, false
+			}
+			return v, true
+		}
+		return 0, false
+	}
+	if digits == 0 || fracDigits >= len(pow10Neg) {
+		return 0, false
+	}
+	v := float64(mant) * pow10Neg[fracDigits]
+	if neg {
+		v = -v
+	}
+	return v, true
+}
+
+func extractVideoOnlyKeyframesFromCSV(r io.Reader, startTimeSec, durationSec, fps float64, onProgress LoadProgressFunc) ([]KeyframeRecord, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 
-	var records []KeyframeRecord
+	estCap := int(durationSec*0.5) + 16
+	if estCap < 64 {
+		estCap = 64
+	} else if estCap > 16384 {
+		estCap = 16384
+	}
+	records := make([]KeyframeRecord, 0, estCap)
+	lastKFSec := 0.0
+	tsOffset := -startTimeSec
+	hasPrev := false
+	prevRawTS := 0.0
+	maxRelSec := 0.0
+	frameStep := 1.0 / 30.0
+	if fps > 0 {
+		frameStep = 1.0 / fps
+	}
+
+	var pendingWrap bool
+	var pendingWrapRawTS float64
+	var pendingWrapIsKF bool
+
+	lastEmit := time.Now()
+	var pktLines uint32
+
+	for scanner.Scan() {
+		line := trimASCIIBytes(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+
+		// Slimmed video-only columns: col0=pts_time, col1=dts_time, col2=flags
+		c0 := bytes.IndexByte(line, ',')
+		if c0 < 0 {
+			continue
+		}
+		col0 := line[:c0]
+		rem := line[c0+1:]
+		c1 := bytes.IndexByte(rem, ',')
+		if c1 < 0 {
+			continue
+		}
+		col1 := rem[:c1]
+		col2 := trimASCIIBytes(rem[c1+1:])
+		isKF := len(col2) > 0 && col2[0] == 'K'
+
+		ts, ok := parseProbeFloatBytes(col0)
+		if !ok {
+			ts, ok = parseProbeFloatBytes(col1)
+		}
+		if ok {
+			candRel := ts + tsOffset
+			if !pendingWrap && durationSec > 0 && candRel > durationSec*1.05+15.0 {
+				continue
+			}
+			if hasPrev && (prevRawTS-ts) > 30.0 {
+				if !pendingWrap {
+					pendingWrap = true
+					pendingWrapRawTS = ts
+					pendingWrapIsKF = isKF
+					continue
+				}
+				if math.Abs(ts-pendingWrapRawTS) < 30.0 {
+					tsOffset = (maxRelSec + frameStep) - pendingWrapRawTS
+					if pendingWrapIsKF {
+						records = append(records, KeyframeRecord{RelSec: maxRelSec + frameStep})
+						lastKFSec = maxRelSec + frameStep
+					}
+					pendingWrap = false
+					candRel = ts + tsOffset
+				} else {
+					pendingWrapRawTS = ts
+					pendingWrapIsKF = isKF
+					continue
+				}
+			} else if pendingWrap {
+				if math.Abs(ts-pendingWrapRawTS) < 30.0 && math.Abs(ts-prevRawTS) >= 30.0 {
+					tsOffset = (maxRelSec + frameStep) - pendingWrapRawTS
+					if pendingWrapIsKF {
+						records = append(records, KeyframeRecord{RelSec: maxRelSec + frameStep})
+						lastKFSec = maxRelSec + frameStep
+					}
+					candRel = ts + tsOffset
+				}
+				pendingWrap = false
+			}
+
+			if durationSec <= 0 || candRel <= durationSec*1.05+15.0 {
+				relSec := math.Max(0.0, candRel)
+				hasPrev = true
+				prevRawTS = ts
+				if relSec > maxRelSec {
+					maxRelSec = relSec
+				}
+				if isKF {
+					records = append(records, KeyframeRecord{RelSec: relSec})
+					lastKFSec = relSec
+				}
+			}
+		}
+
+		if onProgress != nil {
+			pktLines++
+			if (pktLines&255) == 0 && time.Since(lastEmit) >= 60*time.Millisecond {
+				ratio := 0.0
+				if durationSec > 0 && maxRelSec > 0 {
+					ratio = maxRelSec / durationSec
+					if ratio > 1 {
+						ratio = 1
+					}
+				}
+				pct := 12.0 + ratio*86.0
+				onProgress(pct, len(records), lastKFSec, fmt.Sprintf("Indexing keyframes… %d found", len(records)))
+				lastEmit = time.Now()
+			}
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+func extractKeyframeRecordsFromCSV(r io.Reader, videoStreamIdx int, startTimeSec, durationSec, fps float64, fileSize int64, onProgress LoadProgressFunc) ([]KeyframeRecord, int64, error) {
+	return extractKeyframeRecordsFromCSVMode(r, videoStreamIdx, false, startTimeSec, durationSec, fps, fileSize, onProgress)
+}
+
+func extractKeyframeRecordsFromCSVMode(r io.Reader, videoStreamIdx int, videoOnly bool, startTimeSec, durationSec, fps float64, fileSize int64, onProgress LoadProgressFunc) ([]KeyframeRecord, int64, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	estCap := int(durationSec*0.5) + 16
+	if estCap < 64 {
+		estCap = 64
+	} else if estCap > 16384 {
+		estCap = 16384
+	}
+	records := make([]KeyframeRecord, 0, estCap)
 	var cumBytes int64
 	lastKFSec := 0.0
 	tsOffset := -startTimeSec
@@ -438,34 +735,68 @@ func extractKeyframeRecordsFromCSV(r io.Reader, videoStreamIdx int, startTimeSec
 	var pendingWrapBytes int64
 
 	lastEmit := time.Now()
+	var pktLines uint32
 
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		line := trimASCIIBytes(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		cols := strings.Split(line, ",")
-		if len(cols) < 6 {
+
+		// Columns in FFmpeg AVPacket CSV field order (zero-alloc byte slice split):
+		// col0=codec_type, col1=stream_index, col2=pts_time, col3=dts_time, col4=size, col5=flags
+		c0 := bytes.IndexByte(line, ',')
+		if c0 < 0 {
 			continue
 		}
-		// Columns in FFmpeg AVPacket CSV field order:
-		// cols[0]=codec_type, cols[1]=stream_index, cols[2]=pts_time, cols[3]=dts_time, cols[4]=size, cols[5]=flags
-		pktSize, err := strconv.ParseInt(strings.TrimSpace(cols[4]), 10, 64)
-		if err != nil {
+		col0 := line[:c0]
+		rem := line[c0+1:]
+
+		c1 := bytes.IndexByte(rem, ',')
+		if c1 < 0 {
+			continue
+		}
+		col1 := rem[:c1]
+		rem = rem[c1+1:]
+
+		c2 := bytes.IndexByte(rem, ',')
+		if c2 < 0 {
+			continue
+		}
+		col2 := rem[:c2]
+		rem = rem[c2+1:]
+
+		c3 := bytes.IndexByte(rem, ',')
+		if c3 < 0 {
+			continue
+		}
+		col3 := rem[:c3]
+		rem = rem[c3+1:]
+
+		c4 := bytes.IndexByte(rem, ',')
+		if c4 < 0 {
+			continue
+		}
+		col4 := rem[:c4]
+		col5 := rem[c4+1:]
+
+		pktSize, ok := parseASCIIInt64(col4)
+		if !ok {
 			continue
 		}
 		cumBytes += pktSize
 
-		if cols[0] == "video" {
+		if bytes.Equal(col0, videoCodecBytes) {
 			if videoStreamIdx >= 0 {
-				if idx, err := strconv.Atoi(strings.TrimSpace(cols[1])); err == nil && idx != videoStreamIdx {
+				if idx, ok := parseASCIIInt64(col1); ok && int(idx) != videoStreamIdx {
 					continue
 				}
 			}
-			isKF := strings.HasPrefix(strings.TrimSpace(cols[5]), "K")
-			ts, ok := parseProbeFloat(cols[2])
+			fCol := trimASCIIBytes(col5)
+			isKF := len(fCol) > 0 && fCol[0] == 'K'
+			ts, ok := parseProbeFloatBytes(col2)
 			if !ok {
-				ts, ok = parseProbeFloat(cols[3])
+				ts, ok = parseProbeFloatBytes(col3)
 			}
 			if ok {
 				candRel := ts + tsOffset
@@ -532,21 +863,26 @@ func extractKeyframeRecordsFromCSV(r io.Reader, videoStreamIdx int, startTimeSec
 			}
 		}
 
-		if onProgress != nil && time.Since(lastEmit) >= 60*time.Millisecond {
-			ratio := 0.0
-			if fileSize > 0 {
-				ratio = float64(cumBytes) / float64(fileSize)
-			} else if durationSec > 0 && maxRelSec > 0 {
-				ratio = maxRelSec / durationSec
+		if onProgress != nil {
+			pktLines++
+			if (pktLines&255) == 0 && time.Since(lastEmit) >= 60*time.Millisecond {
+				ratio := 0.0
+				if videoOnly && durationSec > 0 && maxRelSec > 0 {
+					ratio = maxRelSec / durationSec
+				} else if fileSize > 0 {
+					ratio = float64(cumBytes) / float64(fileSize)
+				} else if durationSec > 0 && maxRelSec > 0 {
+					ratio = maxRelSec / durationSec
+				}
+				if ratio < 0 {
+					ratio = 0
+				} else if ratio > 1 {
+					ratio = 1
+				}
+				pct := 12.0 + ratio*86.0
+				onProgress(pct, len(records), lastKFSec, fmt.Sprintf("Indexing keyframes… %d found", len(records)))
+				lastEmit = time.Now()
 			}
-			if ratio < 0 {
-				ratio = 0
-			} else if ratio > 1 {
-				ratio = 1
-			}
-			pct := 12.0 + ratio*86.0
-			onProgress(pct, len(records), lastKFSec, fmt.Sprintf("Indexing keyframes… %d found", len(records)))
-			lastEmit = time.Now()
 		}
 	}
 
@@ -589,6 +925,7 @@ type SegmentProbeInfo struct {
 }
 
 // ProbeOutputSegment inspects a newly written output file for duration, bytes, and frame count.
+// Uses a fast container/stream header probe first and only falls back to -count_packets if header duration is missing.
 func ProbeOutputSegment(ctx context.Context, ffprobePath, filePath string, fpsHint float64) SegmentProbeInfo {
 	var info SegmentProbeInfo
 	if st, err := os.Stat(filePath); err == nil {
@@ -598,6 +935,50 @@ func ProbeOutputSegment(ctx context.Context, ffprobePath, filePath string, fpsHi
 		return info
 	}
 
+	// Fast path: header-only JSON probe (avoids full packet re-read on multi-GB outputs)
+	fastCmd := exec.CommandContext(ctx, ffprobePath,
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=duration,nb_frames:format=duration",
+		"-of", "json",
+		filePath,
+	)
+	hideSubprocessWindow(fastCmd)
+	if out, err := fastCmd.Output(); err == nil {
+		var parsed struct {
+			Format struct {
+				Duration string `json:"duration"`
+			} `json:"format"`
+			Streams []struct {
+				Duration string `json:"duration"`
+				NbFrames string `json:"nb_frames"`
+			} `json:"streams"`
+		}
+		if json.Unmarshal(out, &parsed) == nil {
+			if len(parsed.Streams) > 0 {
+				if d, ok := parseProbeFloat(parsed.Streams[0].Duration); ok && d > 0 {
+					info.Dur = d
+				}
+				if n, err := strconv.Atoi(strings.TrimSpace(parsed.Streams[0].NbFrames)); err == nil && n > 0 {
+					info.Frames = n
+				}
+			}
+			if info.Dur <= 0 {
+				if d, ok := parseProbeFloat(parsed.Format.Duration); ok && d > 0 {
+					info.Dur = d
+				}
+			}
+			if info.Frames == 0 && info.Dur > 0 && fpsHint > 0 {
+				info.Frames = int(math.Round(info.Dur * fpsHint))
+			}
+		}
+	}
+
+	if info.Dur > 0 {
+		return info
+	}
+
+	// Fallback path: full packet count for headerless/raw streams
 	cmd := exec.CommandContext(ctx, ffprobePath,
 		"-v", "error",
 		"-select_streams", "v:0",
