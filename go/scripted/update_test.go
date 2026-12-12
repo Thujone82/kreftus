@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +132,36 @@ func TestCheckForUpdatesWithURLs(t *testing.T) {
 	resErr2 := checkForUpdatesWithURLs(badManifestSrv.URL, "")
 	if resErr2.Status != "error" || resErr2.Error == "" {
 		t.Fatalf("expected error status when manifest fails and commitsURL is empty, got %+v", resErr2)
+	}
+}
+
+func TestVerifyReaderSHA256AndManifestHash(t *testing.T) {
+	payload := "scripted-binary-payload"
+	sum := sha256.Sum256([]byte(payload))
+	wantHex := hex.EncodeToString(sum[:])
+
+	gotHex, ok, err := verifyReaderSHA256(strings.NewReader(payload), wantHex)
+	if err != nil || !ok || gotHex != wantHex {
+		t.Fatalf("expected match, got hex=%q ok=%v err=%v", gotHex, ok, err)
+	}
+
+	_, okWrong, err := verifyReaderSHA256(strings.NewReader(payload), "deadbeef")
+	if err != nil || okWrong {
+		t.Fatalf("expected mismatch, got ok=%v err=%v", okWrong, err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"9.9.9","buildTime":"2026-12-12T15:00:00Z","commit":"abc1234","sha256":{"amd64":"` + wantHex + `","386":"` + wantHex + `"}}`))
+	}))
+	defer srv.Close()
+
+	origVer := appVersion
+	defer func() { appVersion = origVer }()
+	appVersion = "1.2.0"
+
+	res := checkForUpdatesWithURLs(srv.URL, "")
+	if res.Status != "update_available" || !res.CanSelfUpdate || res.LatestSHA256 != wantHex {
+		t.Fatalf("expected CanSelfUpdate=true and hash %q, got %+v", wantHex, res)
 	}
 }

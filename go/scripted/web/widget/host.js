@@ -1,6 +1,6 @@
-// Scripted Widget Host — Executes Scriptable scripts, renders ListWidget trees,
-// dynamically scales to window size while retaining chosen sizeFormat, and handles
-// native borderless drag, resize, click actions, and right-click menus.
+// Scripted Widget Host — Executes single widgets and multi-card Smart Stacks,
+// pre-renders card pools with zero flicker, handles Option 2 drag/swipe gestures,
+// scripted:// interactive actions, and live Manager preview synchronization.
 (function () {
   const params = new URLSearchParams(window.location.search);
   const widgetId = params.get("id") || "";
@@ -10,13 +10,24 @@
   const stage = document.getElementById("stage");
   const resizeLayer = document.getElementById("resize-layer");
   const highlightRing = document.getElementById("highlight-ring");
+  const stackIndicator = document.getElementById("stack-indicator");
 
   let baseWidth = 360;
   let baseHeight = 169;
   let isLocked = isPreview;
   let dateTickTimer = null;
-  let activeDateEls = [];
-  let isRunning = false;
+  let isLoadingAll = false;
+
+  let currentPayload = null;
+  let stackViewport = null;
+  let cardSlots = []; // [{ item, scriptSource, scriptErr, wrapperEl, dateEls, isRunning, relevance }]
+  let activeIndex = 0;
+
+  let isHovering = false;
+  let manualPauseUntil = 0;
+  let lastRotateAt = Date.now();
+  let indicatorHideTimer = null;
+  let autoRotateTimer = null;
 
   if (isPreview) {
     resizeLayer.classList.add("locked");
@@ -44,14 +55,14 @@
       window.chrome.webview.postMessage(JSON.stringify(msg));
       return;
     }
-    // Fallback over HTTP (e.g. non-WebView2 browser testing)
-    const route = msg.type === "drag"
-      ? `/api/widget/${encodeURIComponent(widgetId)}/drag`
-      : msg.type === "resize"
-      ? `/api/widget/${encodeURIComponent(widgetId)}/resize`
-      : msg.type === "contextmenu"
-      ? `/api/widget/${encodeURIComponent(widgetId)}/contextmenu`
-      : `/api/widget/${encodeURIComponent(widgetId)}/click`;
+    const routeMap = {
+      drag: `/api/widget/${encodeURIComponent(widgetId)}/drag`,
+      resize: `/api/widget/${encodeURIComponent(widgetId)}/resize`,
+      contextmenu: `/api/widget/${encodeURIComponent(widgetId)}/contextmenu`,
+      action: `/api/widget/${encodeURIComponent(widgetId)}/action`,
+      stackIndex: `/api/widget/${encodeURIComponent(widgetId)}/stack-index`,
+    };
+    const route = routeMap[msg.type] || `/api/widget/${encodeURIComponent(widgetId)}/click`;
     fetch(route, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Scripted-Token": token },
@@ -89,51 +100,311 @@
     });
   });
 
-  // --- Drag vs. Click Arbitration ---
+  function getStackConfig() {
+    const w = currentPayload && currentPayload.widget;
+    if (!w || !w.stack || cardSlots.length <= 1) return null;
+    return w.stack;
+  }
+
+  function isStackMode() {
+    return cardSlots.length > 1 && Boolean(currentPayload && currentPayload.widget && currentPayload.widget.stack);
+  }
+
+  // --- Indicator Overlay ---
+  function revealIndicator(temporary = true) {
+    const sc = getStackConfig();
+    if (!sc || sc.indicatorStyle === "never" || cardSlots.length <= 1) {
+      stackIndicator.classList.add("hidden");
+      stackIndicator.classList.remove("visible");
+      return;
+    }
+    stackIndicator.classList.remove("hidden");
+    stackIndicator.classList.add("visible");
+    clearTimeout(indicatorHideTimer);
+    if (temporary && sc.indicatorStyle === "auto") {
+      indicatorHideTimer = setTimeout(() => {
+        if (!isHovering) stackIndicator.classList.remove("visible");
+      }, 1500);
+    }
+  }
+
+  function renderIndicator() {
+    const sc = getStackConfig();
+    if (!sc || sc.indicatorStyle === "never" || cardSlots.length <= 1) {
+      stackIndicator.classList.add("hidden");
+      stackIndicator.classList.remove("visible");
+      stackIndicator.innerHTML = "";
+      return;
+    }
+    stackIndicator.classList.remove("hidden");
+    stackIndicator.className = sc.direction === "horizontal" ? "horizontal" : "vertical";
+    if (sc.indicatorStyle === "always" || isHovering) {
+      stackIndicator.classList.add("visible");
+    }
+    stackIndicator.innerHTML = "";
+    cardSlots.forEach((slot, idx) => {
+      const dot = document.createElement("button");
+      dot.type = "button";
+      dot.className = "stack-dot" + (idx === activeIndex ? " active" : "");
+      dot.title = (slot.item && (slot.item.label || slot.item.scriptName)) || `Card ${idx + 1}`;
+      dot.addEventListener("pointerdown", (e) => {
+        e.stopPropagation();
+      });
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        navigateToCard(idx, true);
+      });
+      stackIndicator.appendChild(dot);
+    });
+  }
+
+  function updateIndicatorActive() {
+    const dots = stackIndicator.querySelectorAll(".stack-dot");
+    dots.forEach((d, idx) => d.classList.toggle("active", idx === activeIndex));
+  }
+
+  // --- Stack Positioning & Transitions ---
+  function signedRelativeOffset(idx, cur, total, wrap, dragOffset) {
+    let d = idx - cur;
+    if (!wrap || total <= 1) return d;
+    if (total === 2) {
+      if (d === 0) return 0;
+      return dragOffset > 0 ? -1 : 1;
+    }
+    const half = Math.floor(total / 2);
+    if (d > half) d -= total;
+    if (d < -half) d += total;
+    return d;
+  }
+
+  function positionCards(dragOffsetPx = 0, animate = false) {
+    if (!stackViewport || cardSlots.length === 0) return;
+    const sc = getStackConfig();
+    if (!sc || cardSlots.length === 1) {
+      const only = cardSlots[0];
+      if (only && only.wrapperEl) {
+        only.wrapperEl.classList.remove("animating");
+        only.wrapperEl.style.transform = "translate3d(0, 0, 0)";
+        only.wrapperEl.style.visibility = "visible";
+        only.wrapperEl.style.pointerEvents = "auto";
+      }
+      return;
+    }
+
+    const horizontal = sc.direction === "horizontal";
+    const axisDim = horizontal ? baseWidth : baseHeight;
+    const total = cardSlots.length;
+    const wrap = Boolean(sc.wrapAround);
+
+    for (let i = 0; i < total; i++) {
+      const el = cardSlots[i].wrapperEl;
+      if (!el) continue;
+      const d = signedRelativeOffset(i, activeIndex, total, wrap, dragOffsetPx);
+      el.classList.toggle("animating", animate && Math.abs(d) <= 1);
+      if (Math.abs(d) > 1) {
+        el.style.visibility = "hidden";
+        el.style.pointerEvents = "none";
+        continue;
+      }
+      const px = d * axisDim + dragOffsetPx;
+      el.style.visibility = "visible";
+      el.style.pointerEvents = i === activeIndex ? "auto" : "none";
+      el.style.transform = horizontal
+        ? `translate3d(${px}px, 0, 0)`
+        : `translate3d(0, ${px}px, 0)`;
+    }
+  }
+
+  function stepCard(delta, isManual = true) {
+    if (cardSlots.length <= 1) return;
+    const sc = getStackConfig();
+    const wrap = !sc || sc.wrapAround;
+    let next = activeIndex + delta;
+    if (wrap) {
+      next = ((next % cardSlots.length) + cardSlots.length) % cardSlots.length;
+    } else {
+      next = Math.max(0, Math.min(cardSlots.length - 1, next));
+    }
+    navigateToCard(next, isManual);
+  }
+
+  function navigateToCard(targetIdx, isManual = true) {
+    if (cardSlots.length <= 1) return;
+    const clamped = Math.max(0, Math.min(cardSlots.length - 1, Number(targetIdx) || 0));
+    const changed = clamped !== activeIndex;
+    activeIndex = clamped;
+    lastRotateAt = Date.now();
+    if (isManual) {
+      const sc = getStackConfig();
+      const cooldown = sc && Number(sc.pauseAfterManualSeconds) >= 0 ? Number(sc.pauseAfterManualSeconds) : 60;
+      manualPauseUntil = Date.now() + cooldown * 1000;
+      revealIndicator(true);
+    }
+    positionCards(0, true);
+    updateIndicatorActive();
+    tickVisibleDates();
+    if (changed) {
+      postNative({ type: "stackIndex", index: activeIndex });
+    }
+  }
+
+  // --- Hover & Wheel ---
+  document.addEventListener("pointerenter", () => {
+    isHovering = true;
+    revealIndicator(false);
+  });
+
+  document.addEventListener("pointerleave", () => {
+    isHovering = false;
+    const sc = getStackConfig();
+    if (sc && sc.indicatorStyle === "auto") {
+      clearTimeout(indicatorHideTimer);
+      indicatorHideTimer = setTimeout(() => {
+        if (!isHovering) stackIndicator.classList.remove("visible");
+      }, 600);
+    }
+  });
+
+  let wheelLockUntil = 0;
+  document.addEventListener("wheel", (e) => {
+    const sc = getStackConfig();
+    if (!sc || !sc.wheelScroll || cardSlots.length <= 1) return;
+    e.preventDefault();
+    const now = Date.now();
+    if (now < wheelLockUntil) return;
+    const delta = sc.direction === "horizontal"
+      ? (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY)
+      : e.deltaY;
+    if (Math.abs(delta) < 6) return;
+    wheelLockUntil = now + 220;
+    stepCard(delta > 0 ? 1 : -1, true);
+  }, { passive: false });
+
+  // --- Option 2 Pointer Gesture Arbitration (Move vs Swipe vs Tap) ---
   let dragStart = null;
   let dragTriggered = false;
+  let swipeOffsetPx = 0;
+
+  function findTappedElementURL(target) {
+    let node = target;
+    while (node && node !== document.body) {
+      if (node.dataset && node.dataset.url) {
+        return node.dataset.url;
+      }
+      node = node.parentElement;
+    }
+    return "";
+  }
 
   document.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || isPreview) return;
-    if (e.target && e.target.classList && e.target.classList.contains("rz")) return;
-    dragStart = { x: e.clientX, y: e.clientY, target: e.target };
+    if (e.button !== 0) return;
+    if (e.target && e.target.classList && (e.target.classList.contains("rz") || e.target.classList.contains("stack-dot"))) return;
+    dragStart = { x: e.clientX, y: e.clientY, t: performance.now(), target: e.target, pointerId: e.pointerId };
     dragTriggered = false;
+    swipeOffsetPx = 0;
   });
 
   document.addEventListener("pointermove", (e) => {
-    if (!dragStart || dragTriggered || isLocked || isPreview) return;
+    if (!dragStart) return;
     const dx = e.clientX - dragStart.x;
     const dy = e.clientY - dragStart.y;
-    if (Math.hypot(dx, dy) > 4) {
-      dragTriggered = true;
-      dragStart = null;
-      postNative({ type: "drag" });
-    }
-  });
 
-  document.addEventListener("pointerup", (e) => {
-    if (e.button !== 0 || !dragStart || isPreview) return;
-    const start = dragStart;
-    dragStart = null;
-    if (dragTriggered) {
-      dragTriggered = false;
+    // Unlocked desktop widgets: left-drag >4px moves the native window (Option 2)
+    if (!isLocked && !isPreview) {
+      if (!dragTriggered && Math.hypot(dx, dy) > 4) {
+        dragTriggered = true;
+        dragStart = null;
+        postNative({ type: "drag" });
+      }
       return;
     }
+
+    // Locked / Preview Smart Stacks: left-drag along stack axis swipes cards
+    const sc = getStackConfig();
+    if (!sc || cardSlots.length <= 1) return;
+    const horizontal = sc.direction === "horizontal";
+    const scaleFactor = horizontal
+      ? ((window.innerWidth || baseWidth) / baseWidth)
+      : ((window.innerHeight || baseHeight) / baseHeight);
+    const axisScreenDelta = horizontal ? dx : dy;
+    const rawOffset = axisScreenDelta / (scaleFactor || 1);
+
+    if (!dragTriggered) {
+      if (Math.abs(axisScreenDelta) < 6) return;
+      dragTriggered = true;
+      revealIndicator(false);
+    }
+
+    const axisDim = horizontal ? baseWidth : baseHeight;
+    let clamped = Math.max(-axisDim * 1.05, Math.min(axisDim * 1.05, rawOffset));
+    if (!sc.wrapAround) {
+      if ((activeIndex === 0 && clamped > 0) || (activeIndex === cardSlots.length - 1 && clamped < 0)) {
+        clamped *= 0.28;
+      }
+    }
+    swipeOffsetPx = clamped;
+    positionCards(swipeOffsetPx, false);
+  });
+
+  function finishPointerGesture(e) {
+    if (!dragStart) return;
+    const start = dragStart;
+    dragStart = null;
+
+    if (dragTriggered && isLocked && isStackMode()) {
+      const sc = getStackConfig();
+      const axisDim = sc && sc.direction === "horizontal" ? baseWidth : baseHeight;
+      const elapsed = Math.max(1, performance.now() - start.t);
+      const velocity = swipeOffsetPx / elapsed;
+      const offset = swipeOffsetPx;
+      dragTriggered = false;
+      swipeOffsetPx = 0;
+
+      if (-offset > axisDim * 0.25 || velocity < -0.35) {
+        if (!sc.wrapAround && activeIndex >= cardSlots.length - 1) {
+          positionCards(0, true);
+        } else {
+          stepCard(1, true);
+        }
+      } else if (offset > axisDim * 0.25 || velocity > 0.35) {
+        if (!sc.wrapAround && activeIndex <= 0) {
+          positionCards(0, true);
+        } else {
+          stepCard(-1, true);
+        }
+      } else {
+        positionCards(0, true);
+      }
+      return;
+    }
+
+    if (dragTriggered) {
+      dragTriggered = false;
+      swipeOffsetPx = 0;
+      return;
+    }
+
     const dx = e.clientX - start.x;
     const dy = e.clientY - start.y;
     if (Math.hypot(dx, dy) <= 5) {
-      let elementUrl = "";
-      let node = e.target;
-      while (node && node !== document.body) {
-        if (node.dataset && node.dataset.url) {
-          elementUrl = node.dataset.url;
-          break;
-        }
-        node = node.parentElement;
+      const elementUrl = findTappedElementURL(start.target || e.target);
+      const curSlot = cardSlots[activeIndex];
+      const itemId = curSlot && curSlot.item ? curSlot.item.id : "";
+      if (elementUrl && /^(scripted|scriptable):\/\//i.test(elementUrl.trim())) {
+        executeScriptedAction(elementUrl.trim(), activeIndex);
+        return;
       }
-      postNative({ type: "click", elementUrl });
+      if (!isPreview) {
+        postNative({ type: "click", itemId, elementUrl });
+      }
     }
+  }
+
+  document.addEventListener("pointerup", (e) => {
+    if (e.button !== 0) return;
+    finishPointerGesture(e);
   });
+  document.addEventListener("pointercancel", finishPointerGesture);
 
   document.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -270,22 +541,23 @@
     src.src = dataURL;
   }
 
-  function releaseStageMedia() {
-    const imgs = stage.querySelectorAll("img");
+  function releaseMediaIn(container) {
+    if (!container) return;
+    const imgs = container.querySelectorAll("img");
     for (let i = 0; i < imgs.length; i++) {
       imgs[i].onload = null;
       imgs[i].onerror = null;
       imgs[i].src = "";
       imgs[i].removeAttribute("src");
     }
-    const canvases = stage.querySelectorAll("canvas");
+    const canvases = container.querySelectorAll("canvas");
     for (let i = 0; i < canvases.length; i++) {
       canvases[i].width = 0;
       canvases[i].height = 0;
     }
   }
 
-  function renderNode(node, parentDir) {
+  function renderNode(node, parentDir, dateSink) {
     if (!node) return null;
 
     if (node._type === "spacer") {
@@ -318,7 +590,7 @@
       el.className = "sw-text";
       el.textContent = formatWidgetDate(node.date, node._dateStyle);
       applyTextStyle(el, node);
-      activeDateEls.push({ el, date: node.date, style: node._dateStyle });
+      if (dateSink) dateSink.push({ el, date: node.date, style: node._dateStyle });
       return el;
     }
 
@@ -397,7 +669,7 @@
       applyBackground(el, node);
 
       for (const child of node._children || []) {
-        const dom = renderNode(child, dir);
+        const dom = renderNode(child, dir, dateSink);
         if (dom) el.appendChild(dom);
       }
       return el;
@@ -406,13 +678,8 @@
     return null;
   }
 
-  function renderListWidget(widget) {
-    if (dateTickTimer) {
-      clearInterval(dateTickTimer);
-      dateTickTimer = null;
-    }
-    activeDateEls = [];
-
+  function renderWidgetTree(widget) {
+    const dateSink = [];
     const root = document.createElement("div");
     root.className = "sw-root";
     if (widget._padding) {
@@ -427,25 +694,48 @@
     applyBackground(root, widget);
 
     for (const child of widget._children || []) {
-      const dom = renderNode(child, "column");
+      const dom = renderNode(child, "column", dateSink);
       if (dom) root.appendChild(dom);
     }
+    return { root, dateSink };
+  }
 
-    releaseStageMedia();
-    stage.innerHTML = "";
-    stage.appendChild(root);
+  function mountSlotContent(slot, rootEl, dateSink) {
+    if (!slot || !slot.wrapperEl) return;
+    releaseMediaIn(slot.wrapperEl);
+    slot.wrapperEl.innerHTML = "";
+    slot.wrapperEl.appendChild(rootEl);
+    slot.dateEls = dateSink || [];
+    requestAnimationFrame(() => fitScaledText(rootEl));
+    ensureDateTicker();
+  }
 
-    // Apply minimumScaleFactor shrinking after DOM layout
-    requestAnimationFrame(() => {
-      fitScaledText(root);
-    });
+  function mountSlotError(slot, title, msg) {
+    if (!slot || !slot.wrapperEl) return;
+    releaseMediaIn(slot.wrapperEl);
+    slot.dateEls = [];
+    slot.wrapperEl.innerHTML = `<div class="sw-error-box"><div class="sw-error-title">${escapeHTML(title)}</div><div class="sw-error-msg">${escapeHTML(msg)}</div></div>`;
+  }
 
-    if (activeDateEls.length > 0) {
-      dateTickTimer = setInterval(() => {
-        for (const item of activeDateEls) {
-          item.el.textContent = formatWidgetDate(item.date, item.style);
-        }
-      }, 1000);
+  function tickVisibleDates() {
+    const active = cardSlots[activeIndex];
+    if (!active || !active.dateEls || active.dateEls.length === 0) return;
+    for (const d of active.dateEls) {
+      d.el.textContent = formatWidgetDate(d.date, d.style);
+    }
+  }
+
+  function ensureDateTicker() {
+    const anyDates = cardSlots.some((s) => s.dateEls && s.dateEls.length > 0);
+    if (!anyDates) {
+      if (dateTickTimer) {
+        clearInterval(dateTickTimer);
+        dateTickTimer = null;
+      }
+      return;
+    }
+    if (!dateTickTimer) {
+      dateTickTimer = setInterval(tickVisibleDates, 1000);
     }
   }
 
@@ -474,7 +764,7 @@
   }
 
   function renderError(title, msg) {
-    releaseStageMedia();
+    releaseMediaIn(stage);
     stage.innerHTML = `<div class="sw-error-box"><div class="sw-error-title">${escapeHTML(title)}</div><div class="sw-error-msg">${escapeHTML(msg)}</div></div>`;
   }
 
@@ -506,43 +796,416 @@
     } catch (_) {}
   }
 
-  async function loadAndRun() {
-    if (isRunning) return;
-    isRunning = true;
+  async function runCardSlot(slot, actionOpts = {}) {
+    if (!slot || slot.isRunning) return;
+    slot.isRunning = true;
     const started = performance.now();
+    const item = slot.item || { id: "primary", scriptName: "" };
+
+    try {
+      if (slot.scriptErr) {
+        mountSlotError(slot, "SCRIPT NOT FOUND", slot.scriptErr);
+        await reportResult({
+          itemId: item.id,
+          ok: false,
+          durationMs: Math.round(performance.now() - started),
+          error: slot.scriptErr,
+        });
+        return;
+      }
+
+      const spec = (currentPayload && currentPayload.spec) || { id: "medium" };
+      const env = window.ScriptedRuntime.createScriptableEnv({
+        token,
+        widgetId,
+        widgetFamily: spec.id,
+        widgetParameter: item.widgetParameter || null,
+        actionParameter: actionOpts.actionParameter ?? null,
+        actionQuery: actionOpts.actionQuery || {},
+        isPad: currentPayload.isPad,
+        isDark: currentPayload.systemDark,
+        screenWidth: currentPayload.screenWidth,
+        screenHeight: currentPayload.screenHeight,
+        screenScale: currentPayload.screenScale,
+        scriptName: item.scriptName,
+        sysinfo: currentPayload.sysinfo || null,
+        onLog: pushLog,
+      });
+
+      try {
+        const result = await env.execute(slot.scriptSource);
+        const elapsed = Math.round(performance.now() - started);
+
+        if (!result || !result.widget) {
+          const msg = "Script finished without calling Script.setWidget(widget).";
+          mountSlotError(slot, "NO WIDGET OUTPUT", msg);
+          await reportResult({ itemId: item.id, ok: false, durationMs: elapsed, error: msg });
+          return;
+        }
+
+        const { root, dateSink } = renderWidgetTree(result.widget);
+        mountSlotContent(slot, root, dateSink);
+
+        if (typeof result.relevance === "number" && isFinite(result.relevance)) {
+          slot.relevance = result.relevance;
+        } else {
+          slot.relevance = 0;
+        }
+
+        let refreshAfter = "";
+        if (result.widget.refreshAfterDate instanceof Date && !isNaN(result.widget.refreshAfterDate.getTime())) {
+          refreshAfter = result.widget.refreshAfterDate.toISOString();
+        }
+        await reportResult({
+          itemId: item.id,
+          ok: true,
+          durationMs: elapsed,
+          refreshAfter,
+          scriptUrl: result.widget.url || "",
+          relevance: slot.relevance,
+        });
+      } finally {
+        if (typeof env.dispose === "function") env.dispose();
+      }
+    } catch (err) {
+      const msg = String(err && (err.stack || err.message) ? (err.message || err.stack) : err);
+      mountSlotError(slot, "SCRIPT ERROR", msg);
+      await reportResult({
+        itemId: item.id,
+        ok: false,
+        durationMs: Math.round(performance.now() - started),
+        error: msg,
+      });
+    } finally {
+      slot.isRunning = false;
+    }
+  }
+
+  // --- Smart Rotation & Time Windows ---
+  function parseHHMM(s) {
+    const m = String(s || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return null;
+    const h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  function isWithinScheduleWindow(startStr, endStr, now) {
+    const st = String(startStr || "").trim();
+    const en = String(endStr || "").trim();
+    if (!st && !en) return true;
+    const sMin = parseHHMM(st);
+    const eMin = parseHHMM(en);
+    if (sMin === null || eMin === null || sMin === eMin) return true;
+    const cur = now.getHours() * 60 + now.getMinutes();
+    if (sMin < eMin) return cur >= sMin && cur < eMin;
+    return cur >= sMin || cur < eMin;
+  }
+
+  function selectSmartNextIndex() {
+    const now = new Date();
+    let bestScore = 0;
+    let bestIdx = -1;
+    for (let off = 0; off < cardSlots.length; off++) {
+      const idx = (activeIndex + off) % cardSlots.length;
+      const rel = Number(cardSlots[idx].relevance || 0);
+      if (rel > bestScore) {
+        bestScore = rel;
+        bestIdx = idx;
+      }
+    }
+    if (bestIdx >= 0) return bestIdx;
+
+    const matching = [];
+    for (let i = 0; i < cardSlots.length; i++) {
+      const it = cardSlots[i].item || {};
+      if (isWithinScheduleWindow(it.scheduleStart, it.scheduleEnd, now)) {
+        matching.push(i);
+      }
+    }
+    if (matching.length === 0) {
+      return (activeIndex + 1) % cardSlots.length;
+    }
+    for (const idx of matching) {
+      if (idx > activeIndex) return idx;
+    }
+    return matching[0];
+  }
+
+  function startRotationScheduler() {
+    if (autoRotateTimer) {
+      clearInterval(autoRotateTimer);
+      autoRotateTimer = null;
+    }
+    const sc = getStackConfig();
+    if (!sc || sc.rotationMode === "manual" || sc.paused || cardSlots.length <= 1) return;
+
+    autoRotateTimer = setInterval(() => {
+      const liveSc = getStackConfig();
+      if (!liveSc || liveSc.rotationMode === "manual" || liveSc.paused || cardSlots.length <= 1) return;
+      if (liveSc.pauseOnHover && isHovering) return;
+      const now = Date.now();
+      if (now < manualPauseUntil) return;
+      const cadenceMs = Math.max(5, Number(liveSc.rotateSeconds) || 30) * 1000;
+      if (now - lastRotateAt < cadenceMs) return;
+
+      if (liveSc.rotationMode === "smart") {
+        const target = selectSmartNextIndex();
+        lastRotateAt = now;
+        if (target !== activeIndex) {
+          navigateToCard(target, false);
+        }
+      } else {
+        lastRotateAt = now;
+        stepCard(1, false);
+      }
+    }, 1000);
+  }
+
+  // --- Interactive scripted:// & scriptable:// Action Protocol ---
+  function stripJSExt(name) {
+    return String(name || "").trim().replace(/\.js$/i, "").toLowerCase();
+  }
+
+  function parseScriptedURL(raw) {
+    const trimmed = String(raw || "").trim();
+    const schemeMatch = trimmed.match(/^(scripted|scriptable):\/\/+(.*)$/i);
+    const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : "scripted";
+    const rest = schemeMatch ? schemeMatch[2] : trimmed;
+    const qIdx = rest.indexOf("?");
+    const rawPath = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).replace(/^\/+|\/+$/g, "");
+    const qStr = qIdx >= 0 ? rest.slice(qIdx + 1) : "";
+    const sp = new URLSearchParams(qStr);
+    const query = {};
+    for (const [k, v] of sp.entries()) {
+      query[k] = v;
+    }
+
+    let actionPath = rawPath.toLowerCase();
+    let targetScript = "";
+    if (scheme === "scriptable") {
+      const segs = rawPath.split("/").filter(Boolean);
+      const verb = (segs[0] || "").toLowerCase();
+      actionPath = verb;
+      if (segs.length > 1) {
+        try {
+          targetScript = decodeURIComponent(segs.slice(1).join("/"));
+        } catch (_) {
+          targetScript = segs.slice(1).join("/");
+        }
+      }
+      if (!targetScript && query.scriptName) {
+        targetScript = query.scriptName;
+      }
+    }
+    return { scheme, actionPath, targetScript, query, raw: trimmed };
+  }
+
+  function executeScriptedAction(rawURL, sourceIdx) {
+    const parsed = parseScriptedURL(rawURL);
+    const fallbackIdx = sourceIdx >= 0 ? sourceIdx : activeIndex;
+    const slot = cardSlots[fallbackIdx];
+    const itemId = slot && slot.item ? slot.item.id : "";
+
+    if (parsed.scheme === "scriptable") {
+      if (parsed.actionPath === "run") {
+        let targetSlot = slot;
+        let targetIdx = fallbackIdx;
+        if (parsed.targetScript) {
+          const want = stripJSExt(parsed.targetScript);
+          const curMatch = slot && slot.item && stripJSExt(slot.item.scriptName) === want;
+          if (!curMatch) {
+            const matchIdx = cardSlots.findIndex((s) => s.item && stripJSExt(s.item.scriptName) === want);
+            if (matchIdx >= 0) {
+              targetIdx = matchIdx;
+              targetSlot = cardSlots[matchIdx];
+              navigateToCard(matchIdx, true);
+            } else if (!isPreview) {
+              postNative({ type: "action", itemId, actionUrl: parsed.raw });
+              return;
+            }
+          }
+        }
+        if (targetSlot) {
+          runCardSlot(targetSlot, {
+            actionParameter: parsed.query.action ?? parsed.query.actionParameter ?? "",
+            actionQuery: parsed.query,
+          });
+        }
+        return;
+      }
+      if (parsed.actionPath === "open" || parsed.actionPath === "add") {
+        if (!isPreview) {
+          postNative({ type: "action", itemId, actionUrl: parsed.raw });
+        }
+        return;
+      }
+    }
+
+    switch (parsed.actionPath) {
+      case "refresh":
+        if (slot) runCardSlot(slot);
+        break;
+      case "refresh-all":
+        if (isPreview) {
+          cardSlots.forEach((s) => runCardSlot(s));
+        } else {
+          postNative({ type: "action", itemId, actionUrl: parsed.raw });
+        }
+        break;
+      case "stack/next":
+        stepCard(1, true);
+        break;
+      case "stack/prev":
+        stepCard(-1, true);
+        break;
+      case "stack/goto": {
+        let targetIdx = parseInt(parsed.query.index ?? "", 10);
+        if (isNaN(targetIdx) && parsed.query.card) {
+          const needle = parsed.query.card.toLowerCase();
+          targetIdx = cardSlots.findIndex((s) =>
+            String(s.item?.id || "").toLowerCase() === needle ||
+            String(s.item?.label || "").toLowerCase() === needle
+          );
+        }
+        if (!isNaN(targetIdx) && targetIdx >= 0 && targetIdx < cardSlots.length) {
+          navigateToCard(targetIdx, true);
+        }
+        break;
+      }
+      case "stack/toggle-pause": {
+        const sc = getStackConfig();
+        if (sc) {
+          if (isPreview) {
+            sc.paused = !sc.paused;
+            startRotationScheduler();
+          } else {
+            postNative({ type: "action", itemId, actionUrl: parsed.raw });
+          }
+        }
+        break;
+      }
+      case "run":
+        if (slot) {
+          runCardSlot(slot, {
+            actionParameter: parsed.query.action ?? parsed.query.actionParameter ?? "",
+            actionQuery: parsed.query,
+          });
+        }
+        break;
+      case "manager":
+      case "peek/dismiss":
+        if (!isPreview) {
+          postNative({ type: "action", itemId, actionUrl: parsed.raw });
+        }
+        break;
+      default:
+        if (slot && parsed.actionPath) {
+          runCardSlot(slot, {
+            actionParameter: parsed.query.action || parsed.actionPath,
+            actionQuery: parsed.query,
+          });
+        }
+    }
+  }
+
+  // --- Payload Loading & Lifecycle ---
+  function normalizeCardsFromPayload(payload) {
+    if (Array.isArray(payload.cards) && payload.cards.length > 0) {
+      return payload.cards;
+    }
+    const w = payload.widget || {};
+    return [{
+      item: {
+        id: "primary",
+        label: w.name || "",
+        scriptName: w.scriptName || "",
+        widgetParameter: w.widgetParameter || "",
+        enabled: true,
+      },
+      scriptSource: payload.scriptSource || "",
+      scriptErr: payload.scriptErr || "",
+    }];
+  }
+
+  function rebuildCardPool(cards, preserveIdx) {
+    releaseMediaIn(stage);
+    stage.innerHTML = "";
+    cardSlots = [];
+
+    stackViewport = document.createElement("div");
+    stackViewport.className = "stack-viewport";
+    stage.appendChild(stackViewport);
+
+    cards.forEach((c) => {
+      const wrapperEl = document.createElement("div");
+      wrapperEl.className = "stack-card";
+      wrapperEl.innerHTML = `<div id="loading-state"><div class="spinner"></div><span>Loading...</span></div>`;
+      stackViewport.appendChild(wrapperEl);
+      cardSlots.push({
+        item: c.item,
+        scriptSource: c.scriptSource || "",
+        scriptErr: c.scriptErr || "",
+        wrapperEl,
+        dateEls: [],
+        isRunning: false,
+        relevance: 0,
+      });
+    });
+
+    const w = currentPayload && currentPayload.widget;
+    const savedIdx = w && w.stack ? Number(w.stack.activeIndex) || 0 : 0;
+    const targetIdx = typeof preserveIdx === "number" ? preserveIdx : savedIdx;
+    activeIndex = Math.max(0, Math.min(cardSlots.length - 1, targetIdx));
+    positionCards(0, false);
+    renderIndicator();
+  }
+
+  async function buildPreviewPayloadFromQuery() {
+    const scriptName = params.get("script") || "";
+    const sizeId = params.get("size") || "medium";
+    const widgetParam = params.get("param") || "";
+    const [stResp, scResp] = await Promise.all([
+      fetch("/api/state", { headers: { "X-Scripted-Token": token } }),
+      fetch(`/api/script?name=${encodeURIComponent(scriptName)}`, { headers: { "X-Scripted-Token": token } }),
+    ]);
+    const st = await stResp.json();
+    const sc = await scResp.json();
+    const spec = (st.sizeFormats || []).find((f) => f.id === sizeId) || { id: "medium", width: 360, height: 169, defaultPad: false };
+    return {
+      widget: {
+        id: "preview",
+        name: scriptName,
+        scriptName,
+        sizeFormat: spec.id,
+        widgetParameter: widgetParam,
+        locked: true,
+      },
+      spec,
+      settings: st.settings || {},
+      systemDark: st.systemDark !== false,
+      isPad: Boolean(spec.defaultPad),
+      screenWidth: 1920,
+      screenHeight: 1080,
+      screenScale: window.devicePixelRatio || 1,
+      cards: [{
+        item: { id: "primary", label: scriptName, scriptName, widgetParameter: widgetParam, enabled: true },
+        scriptSource: sc.content || "",
+        scriptErr: sc.error || "",
+      }],
+      sysinfo: st.sysinfo || null,
+    };
+  }
+
+  async function loadAndRun() {
+    if (isLoadingAll) return;
+    isLoadingAll = true;
 
     try {
       let payload;
       if (isPreview) {
-        const scriptName = params.get("script") || "";
-        const sizeId = params.get("size") || "medium";
-        const widgetParam = params.get("param") || "";
-        const [stResp, scResp] = await Promise.all([
-          fetch("/api/state", { headers: { "X-Scripted-Token": token } }),
-          fetch(`/api/script?name=${encodeURIComponent(scriptName)}`, { headers: { "X-Scripted-Token": token } }),
-        ]);
-        const st = await stResp.json();
-        const sc = await scResp.json();
-        const spec = (st.sizeFormats || []).find((f) => f.id === sizeId) || { id: "medium", width: 360, height: 169, defaultPad: false };
-        payload = {
-          widget: {
-            id: "preview",
-            name: scriptName,
-            scriptName,
-            sizeFormat: spec.id,
-            widgetParameter: widgetParam,
-            locked: true,
-          },
-          spec,
-          settings: st.settings || {},
-          systemDark: st.systemDark !== false,
-          isPad: Boolean(spec.defaultPad),
-          screenWidth: 1920,
-          screenHeight: 1080,
-          screenScale: window.devicePixelRatio || 1,
-          scriptSource: sc.content || "",
-          scriptErr: sc.error || "",
-        };
+        payload = await buildPreviewPayloadFromQuery();
       } else {
         const resp = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/payload`, {
           headers: { "X-Scripted-Token": token },
@@ -554,6 +1217,7 @@
         payload = await resp.json();
       }
 
+      currentPayload = payload;
       const spec = payload.spec || { width: 360, height: 169, id: "medium" };
       baseWidth = spec.width || 360;
       baseHeight = spec.height || 169;
@@ -561,67 +1225,58 @@
       resizeLayer.classList.toggle("locked", isLocked);
       applyScale();
 
-      if (payload.scriptErr) {
-        renderError("SCRIPT NOT FOUND", payload.scriptErr);
-        await reportResult({
-          ok: false,
-          durationMs: Math.round(performance.now() - started),
-          error: payload.scriptErr,
-        });
-        return;
-      }
+      const cards = normalizeCardsFromPayload(payload);
+      rebuildCardPool(cards);
+      startRotationScheduler();
 
-      const env = window.ScriptedRuntime.createScriptableEnv({
-        token,
-        widgetId,
-        widgetFamily: spec.id,
-        widgetParameter: payload.widget.widgetParameter || null,
-        isPad: payload.isPad,
-        isDark: payload.systemDark,
-        screenWidth: payload.screenWidth,
-        screenHeight: payload.screenHeight,
-        screenScale: payload.screenScale,
-        scriptName: payload.widget.scriptName,
-        sysinfo: payload.sysinfo || null,
-        onLog: pushLog,
-      });
+      await Promise.all(cardSlots.map((slot) => runCardSlot(slot)));
 
-      try {
-        const result = await env.execute(payload.scriptSource);
-        const elapsed = Math.round(performance.now() - started);
-
-        if (!result || !result.widget) {
-          const msg = "Script finished without calling Script.setWidget(widget).";
-          renderError("NO WIDGET OUTPUT", msg);
-          await reportResult({ ok: false, durationMs: elapsed, error: msg });
-          return;
+      // In smart mode, immediately check relevance priority right after cards execute
+      const sc = getStackConfig();
+      if (sc && sc.rotationMode === "smart" && cardSlots.length > 1) {
+        const target = selectSmartNextIndex();
+        if (target !== activeIndex && Number(cardSlots[target].relevance || 0) > 0) {
+          navigateToCard(target, false);
         }
-
-        renderListWidget(result.widget);
-
-        let refreshAfter = "";
-        if (result.widget.refreshAfterDate instanceof Date && !isNaN(result.widget.refreshAfterDate.getTime())) {
-          refreshAfter = result.widget.refreshAfterDate.toISOString();
-        }
-        await reportResult({
-          ok: true,
-          durationMs: elapsed,
-          refreshAfter,
-          scriptUrl: result.widget.url || "",
-        });
-      } finally {
-        if (typeof env.dispose === "function") env.dispose();
       }
     } catch (err) {
       const msg = String(err && (err.stack || err.message) ? (err.message || err.stack) : err);
-      renderError("SCRIPT ERROR", msg);
-      await reportResult({
-        ok: false,
-        durationMs: Math.round(performance.now() - started),
-        error: msg,
-      });
+      renderError("WIDGET ERROR", msg);
+      await reportResult({ ok: false, durationMs: 0, error: msg });
     } finally {
-      isRunning = false;
+      isLoadingAll = false;
+    }
+  }
+
+  async function refreshSingleCard(itemId) {
+    if (isPreview || isLoadingAll) return;
+    const slot = cardSlots.find((s) => s.item && s.item.id === itemId);
+    if (!slot) {
+      loadAndRun();
+      return;
+    }
+    try {
+      const resp = await fetch(`/api/widget/${encodeURIComponent(widgetId)}/payload`, {
+        headers: { "X-Scripted-Token": token },
+      });
+      if (!resp.ok) {
+        await drainResponse(resp);
+        return;
+      }
+      const payload = await resp.json();
+      currentPayload = payload;
+      const freshCards = normalizeCardsFromPayload(payload);
+      const freshMatch = freshCards.find((c) => c.item && c.item.id === itemId);
+      if (!freshMatch) {
+        loadAndRun();
+        return;
+      }
+      slot.item = freshMatch.item;
+      slot.scriptSource = freshMatch.scriptSource || "";
+      slot.scriptErr = freshMatch.scriptErr || "";
+      await runCardSlot(slot);
+    } catch (_) {
+      await runCardSlot(slot);
     }
   }
 
@@ -636,15 +1291,128 @@
         return;
       }
       const payload = await resp.json();
+      currentPayload = payload;
       isLocked = Boolean(payload.widget.locked) || Boolean(payload.settings && payload.settings.allWidgetsLocked);
       resizeLayer.classList.toggle("locked", isLocked);
       applyScale();
+      positionCards(0, false);
+      renderIndicator();
+      startRotationScheduler();
     } catch (_) {}
   }
 
+  // --- Live Manager Draft Preview Bridge (for Smart Stacks in Manager UI) ---
+  let lastDraftScriptSig = "";
+  async function applyPreviewDraft(draft) {
+    if (!isPreview || !draft) return;
+    try {
+      const stResp = await fetch("/api/state", { headers: { "X-Scripted-Token": token } });
+      const st = await stResp.json();
+      const spec = (st.sizeFormats || []).find((f) => f.id === draft.sizeFormat) || { id: "medium", width: 360, height: 169, defaultPad: false };
+
+      let items = [];
+      if (draft.stack && Array.isArray(draft.stack.items) && draft.stack.items.length > 0) {
+        items = draft.stack.items.filter((it) => it.enabled !== false);
+        if (items.length === 0) items = [draft.stack.items[0]];
+      } else {
+        items = [{
+          id: "primary",
+          label: draft.name || draft.scriptName || "Preview",
+          scriptName: draft.scriptName || "",
+          widgetParameter: draft.widgetParameter || "",
+          enabled: true,
+        }];
+      }
+
+      const scriptSig = `${spec.id}::` + items.map((it) => `${it.id}:${it.scriptName}:${it.widgetParameter}`).join("|");
+      baseWidth = spec.width || 360;
+      baseHeight = spec.height || 169;
+      isLocked = true;
+      resizeLayer.classList.add("locked");
+      applyScale();
+
+      if (scriptSig === lastDraftScriptSig && currentPayload && cardSlots.length === items.length) {
+        currentPayload.widget = draft;
+        currentPayload.spec = spec;
+        currentPayload.isPad = Boolean(spec.defaultPad);
+        positionCards(0, false);
+        renderIndicator();
+        startRotationScheduler();
+        return;
+      }
+
+      lastDraftScriptSig = scriptSig;
+      const cards = await Promise.all(items.map(async (it) => {
+        if (!it.scriptName) {
+          return { item: it, scriptSource: "", scriptErr: "No script selected" };
+        }
+        const scResp = await fetch(`/api/script?name=${encodeURIComponent(it.scriptName)}`, {
+          headers: { "X-Scripted-Token": token },
+        });
+        const sc = await scResp.json();
+        return { item: it, scriptSource: sc.content || "", scriptErr: sc.error || "" };
+      }));
+
+      currentPayload = {
+        widget: Object.assign({}, draft, { locked: true }),
+        spec,
+        settings: st.settings || {},
+        systemDark: st.systemDark !== false,
+        isPad: Boolean(spec.defaultPad),
+        screenWidth: 1920,
+        screenHeight: 1080,
+        screenScale: window.devicePixelRatio || 1,
+        cards,
+        sysinfo: st.sysinfo || null,
+      };
+      rebuildCardPool(cards);
+      startRotationScheduler();
+      await Promise.all(cardSlots.map((slot) => runCardSlot(slot)));
+    } catch (_) {}
+  }
+
+  if (isPreview) {
+    window.addEventListener("message", (event) => {
+      if (event && event.data && event.data.type === "preview:draft") {
+        applyPreviewDraft(event.data.draft);
+      }
+    });
+  }
+
   let highlightTimer = null;
+  function handleHostMessage(data) {
+    if (typeof data !== "string") return;
+    if (data === "host:refresh") {
+      loadAndRun();
+    } else if (data === "host:refreshActive") {
+      const slot = cardSlots[activeIndex];
+      if (slot && slot.item && slot.item.id) refreshSingleCard(slot.item.id);
+      else loadAndRun();
+    } else if (data.startsWith("host:refreshCard:")) {
+      refreshSingleCard(data.slice("host:refreshCard:".length));
+    } else if (data === "host:syncConfig") {
+      syncConfigOnly();
+    } else if (data === "host:stack:next") {
+      stepCard(1, true);
+    } else if (data === "host:stack:prev") {
+      stepCard(-1, true);
+    } else if (data.startsWith("host:stack:goto:")) {
+      const idx = parseInt(data.slice("host:stack:goto:".length), 10);
+      if (!isNaN(idx)) navigateToCard(idx, true);
+    } else if (data.startsWith("host:action:")) {
+      executeScriptedAction(data.slice("host:action:".length), activeIndex);
+    } else if (data === "host:peek:on") {
+      highlightRing.classList.add("peek");
+    } else if (data === "host:peek:off") {
+      highlightRing.classList.remove("peek");
+    } else if (data.startsWith("host:highlight:")) {
+      window.__scriptedHighlight(Number(data.slice("host:highlight:".length)));
+    }
+  }
+
   window.__scriptedRefresh = () => loadAndRun();
   window.__scriptedSyncConfig = () => syncConfigOnly();
+  window.__scriptedHostMessage = handleHostMessage;
   window.__scriptedHighlight = (durationMs) => {
     const ms = Number(durationMs) > 0 ? Number(durationMs) : 5000;
     highlightRing.classList.add("pulse");
@@ -654,15 +1422,7 @@
 
   if (window.chrome && window.chrome.webview && typeof window.chrome.webview.addEventListener === "function") {
     window.chrome.webview.addEventListener("message", (event) => {
-      const data = event && event.data;
-      if (typeof data !== "string") return;
-      if (data === "host:refresh") {
-        loadAndRun();
-      } else if (data === "host:syncConfig") {
-        syncConfigOnly();
-      } else if (data.startsWith("host:highlight:")) {
-        window.__scriptedHighlight(Number(data.slice("host:highlight:".length)));
-      }
+      handleHostMessage(event && event.data);
     });
   }
 

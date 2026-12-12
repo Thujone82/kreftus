@@ -8,16 +8,6 @@
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   const MAX_COMPILED_CACHE = 4;
   const compiledRunnerCache = new Map();
-  let activeTimers = [];
-
-  function clearScheduledTimers() {
-    for (let i = 0; i < activeTimers.length; i++) {
-      const t = activeTimers[i];
-      if (t.repeats) clearInterval(t.id);
-      else clearTimeout(t.id);
-    }
-    activeTimers.length = 0;
-  }
 
   function getCompiledRunner(keys, source) {
     const cacheKey = keys.join(",") + "\0" + source;
@@ -455,6 +445,8 @@
     const widgetId = options.widgetId || "";
     const widgetFamily = options.widgetFamily || "medium";
     const widgetParameter = options.widgetParameter ?? null;
+    const actionParameter = options.actionParameter ?? null;
+    const actionQuery = options.actionQuery && typeof options.actionQuery === "object" ? options.actionQuery : {};
     const isPad = Boolean(options.isPad);
     const isDark = options.isDark !== undefined ? Boolean(options.isDark) : true;
     const screenW = options.screenWidth || 1920;
@@ -466,7 +458,18 @@
     let submittedWidget = null;
     let completed = false;
     let shortcutOutput = null;
+    let explicitRelevance = null;
+    const activeTimers = [];
     const createdCanvases = [];
+
+    function clearScheduledTimers() {
+      for (let i = 0; i < activeTimers.length; i++) {
+        const t = activeTimers[i];
+        if (t.repeats) clearInterval(t.id);
+        else clearTimeout(t.id);
+      }
+      activeTimers.length = 0;
+    }
 
     function syncPostJSON(url, body) {
       const xhr = new XMLHttpRequest();
@@ -796,6 +799,7 @@
         this.spacing = 0;
         this.url = null;
         this.refreshAfterDate = null;
+        this.relevance = null;
       }
       addText(text) { const el = new WidgetText(text); this._children.push(el); return el; }
       addDate(date) { const el = new WidgetDate(date); this._children.push(el); return el; }
@@ -1089,7 +1093,9 @@
 
     const args = {
       widgetParameter: widgetParameter,
-      queryParameters: {},
+      actionParameter: actionParameter,
+      actionQuery: actionQuery,
+      queryParameters: actionQuery,
       plainTexts: [],
       urls: [],
       fileURLs: [],
@@ -1102,6 +1108,42 @@
       setWidget: (w) => { submittedWidget = w; },
       complete: () => { completed = true; },
       setShortcutOutput: (val) => { shortcutOutput = val; },
+      setRelevance: (score) => {
+        if (score === null || score === undefined || score === "") {
+          explicitRelevance = null;
+          return;
+        }
+        const raw = typeof score === "object" && score !== null ? score.score : score;
+        const n = Number(raw);
+        if (isFinite(n)) {
+          explicitRelevance = Math.max(0, Math.min(100, n));
+        }
+      },
+      actionURL: (action, params) => {
+        const clean = String(action || "").trim();
+        const isBuiltin = /^(refresh|refresh-all|stack\/next|stack\/prev|stack\/goto|stack\/toggle-pause|manager|peek\/dismiss)$/i.test(clean);
+        let url;
+        if (/^(scripted|scriptable):\/\//i.test(clean)) {
+          url = clean;
+        } else if (isBuiltin) {
+          url = "scripted://" + clean.replace(/^\/+/, "");
+        } else {
+          const baseName = String(scriptName || "Script").replace(/\.js$/i, "");
+          url = "scriptable:///run/" + encodeURIComponent(baseName) + (clean ? "?action=" + encodeURIComponent(clean) : "");
+        }
+        if (params && typeof params === "object") {
+          const qs = [];
+          for (const [k, v] of Object.entries(params)) {
+            if (v !== undefined && v !== null) {
+              qs.push(encodeURIComponent(k) + "=" + encodeURIComponent(String(v)));
+            }
+          }
+          if (qs.length > 0) {
+            url += (url.includes("?") ? "&" : "?") + qs.join("&");
+          }
+        }
+        return url;
+      },
     };
 
     const Safari = {
@@ -1201,19 +1243,34 @@
       clearScheduledTimers();
       submittedWidget = null;
       completed = false;
+      explicitRelevance = null;
       const globals = buildGlobals({ exports: {} });
       const keys = Object.keys(globals);
       const vals = keys.map((k) => globals[k]);
       const runner = getCompiledRunner(keys, source);
       await runner(...vals);
+
+      let rel = explicitRelevance;
+      if (rel === null && submittedWidget && submittedWidget.relevance !== null && submittedWidget.relevance !== undefined) {
+        const raw = typeof submittedWidget.relevance === "object"
+          ? submittedWidget.relevance.score
+          : submittedWidget.relevance;
+        const n = Number(raw);
+        if (isFinite(n)) {
+          rel = Math.max(0, Math.min(100, n));
+        }
+      }
+
       return {
         widget: submittedWidget,
         completed,
         shortcutOutput,
+        relevance: rel,
       };
     }
 
     function dispose() {
+      clearScheduledTimers();
       for (let i = 0; i < createdCanvases.length; i++) {
         const c = createdCanvases[i];
         if (c) {

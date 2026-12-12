@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -165,6 +166,150 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, checkForUpdates(""))
+	}))
+
+	mux.HandleFunc("/api/install-update", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ver, err := performSelfUpdate(s.ctrl)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "version": ver})
+	}))
+
+	mux.HandleFunc("/api/peek/toggle", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		active := s.ctrl.TogglePeek()
+		writeJSON(w, http.StatusOK, map[string]bool{"peekActive": active})
+	}))
+
+	// Desktop Layout Profiles
+	mux.HandleFunc("/api/profiles/switch", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.ctrl.SwitchProfile(body.ID); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/profiles/", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodDelete {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/profiles/")
+		if id == "" || strings.Contains(id, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.ctrl.DeleteProfile(id); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+
+	mux.HandleFunc("/api/profiles", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, http.StatusOK, s.ctrl.store.Profiles())
+		case http.MethodPost:
+			var body struct {
+				Name string `json:"name"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			p, err := s.ctrl.SaveCurrentAsProfile(body.Name)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, p)
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}))
+
+	// Portable Backup & Restore
+	mux.HandleFunc("/api/backup/export", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		inc := r.URL.Query().Get("includeKeychain") == "1" || r.URL.Query().Get("includeKeychain") == "true"
+		data, err := ExportBackupBytes(s.ctrl.store, inc)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="scripted-backup-%s.zip"`, time.Now().Format("2006-01-02")))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	}))
+
+	mux.HandleFunc("/api/backup/export-dialog", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			IncludeKeychain bool `json:"includeKeychain"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		path, cancelled, err := s.ctrl.ExportBackupToDialog(body.IncludeKeychain)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": !cancelled, "cancelled": cancelled, "path": path})
+	}))
+
+	mux.HandleFunc("/api/backup/import-dialog", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		summary, cancelled, err := s.ctrl.ImportBackupFromDialog()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": !cancelled, "cancelled": cancelled, "summary": summary})
+	}))
+
+	mux.HandleFunc("/api/backup/import", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		summary, err := s.ctrl.ImportBackupBytes(data)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, summary)
 	}))
 
 	mux.HandleFunc("/api/quit", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -429,22 +574,43 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 
 	case "payload":
-		// Returns everything the widget host needs to execute & render the script.
+		// Returns everything the widget host needs to execute & render the widget or Smart Stack cards.
 		cfg, ok := s.ctrl.store.GetWidget(id)
 		if !ok {
 			http.NotFound(w, r)
 			return
 		}
-		src, err := s.ctrl.store.ReadScript(cfg.ScriptName)
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]interface{}{
-				"widget":     cfg,
-				"spec":       LookupSizeFormat(cfg.SizeFormat),
-				"settings":   s.ctrl.store.GetSettings(),
-				"systemDark": s.ctrl.host == nil || s.ctrl.host.IsSystemDark(),
-				"scriptErr":  fmt.Sprintf("Unable to read script %q: %v", cfg.ScriptName, err),
+		type cardPayload struct {
+			Item         StackItem `json:"item"`
+			ScriptSource string    `json:"scriptSource"`
+			ScriptErr    string    `json:"scriptErr,omitempty"`
+		}
+		var sourceItems []StackItem
+		if cfg.IsStack() {
+			sourceItems = cfg.Stack.EnabledItems()
+			if len(sourceItems) == 0 {
+				sourceItems = cfg.EffectiveItems()
+			}
+		} else {
+			sourceItems = cfg.EffectiveItems()
+		}
+		cards := make([]cardPayload, 0, len(sourceItems))
+		firstSrc, firstErr := "", ""
+		for i, it := range sourceItems {
+			src, err := s.ctrl.store.ReadScript(it.ScriptName)
+			errStr := ""
+			if err != nil {
+				errStr = fmt.Sprintf("Unable to read script %q: %v", it.ScriptName, err)
+			}
+			if i == 0 {
+				firstSrc = src
+				firstErr = errStr
+			}
+			cards = append(cards, cardPayload{
+				Item:         it,
+				ScriptSource: src,
+				ScriptErr:    errStr,
 			})
-			return
 		}
 		sw, sh, sc := 1920, 1080, 1.0
 		if s.ctrl.host != nil {
@@ -459,20 +625,24 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 			"screenWidth":  sw,
 			"screenHeight": sh,
 			"screenScale":  sc,
-			"scriptSource": src,
+			"scriptSource": firstSrc,
+			"scriptErr":    firstErr,
+			"cards":        cards,
 			"sysinfo":      s.ctrl.sysmon.Snapshot(),
 		})
 
 	case "result":
 		var body struct {
-			OK           bool   `json:"ok"`
-			DurationMs   int64  `json:"durationMs"`
-			Error        string `json:"error"`
-			RefreshAfter string `json:"refreshAfter"`
-			ScriptURL    string `json:"scriptUrl"`
+			ItemID       string   `json:"itemId"`
+			OK           bool     `json:"ok"`
+			DurationMs   int64    `json:"durationMs"`
+			Error        string   `json:"error"`
+			RefreshAfter string   `json:"refreshAfter"`
+			ScriptURL    string   `json:"scriptUrl"`
+			Relevance    *float64 `json:"relevance"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.ctrl.ReportWidgetResult(id, body.OK, body.DurationMs, body.Error, body.RefreshAfter, body.ScriptURL)
+		s.ctrl.ReportWidgetResult(id, body.ItemID, body.OK, body.DurationMs, body.Error, body.RefreshAfter, body.ScriptURL, body.Relevance)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
 	case "refresh":
@@ -511,10 +681,28 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 
 	case "click":
 		var body struct {
+			ItemID     string `json:"itemId"`
 			ElementURL string `json:"elementUrl"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.ctrl.HandleWidgetClick(id, body.ElementURL)
+		s.ctrl.HandleWidgetClick(id, body.ItemID, body.ElementURL)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+
+	case "action":
+		var body struct {
+			ItemID    string `json:"itemId"`
+			ActionURL string `json:"actionUrl"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.ctrl.HandleScriptedAction(id, body.ItemID, body.ActionURL)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+
+	case "stack-index":
+		var body struct {
+			Index int `json:"index"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.ctrl.SetWidgetStackIndex(id, body.Index)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
 	case "drag":

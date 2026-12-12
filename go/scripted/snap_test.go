@@ -1,0 +1,34 @@
+package main
+
+import "testing"
+
+func TestComputeMagneticSnap(t *testing.T) {
+	workArea := RectI{X: 0, Y: 0, W: 1920, H: 1040}
+	sibling := RectI{X: 100, Y: 100, W: 360, H: 169}
+
+	// Snap to sibling's 12px horizontal gutter and top-edge alignment
+	moving := RectI{X: 100 + 360 + 17, Y: 105, W: 360, H: 169}
+	x, y := computeMagneticSnap(moving, []RectI{sibling}, workArea, 0, true, 12)
+	if x != 100+360+12 || y != 100 {
+		t.Fatalf("expected snap to (472, 100), got (%d, %d)", x, y)
+	}
+
+	// Snap to monitor work-area 16px margin
+	nearMargin := RectI{X: 11, Y: 22, W: 200, H: 200}
+	mx, my := computeMagneticSnap(nearMargin, nil, workArea, 0, true, 12)
+	if mx != 16 || my != 16 {
+		t.Fatalf("expected snap to 16px screen margin, got (%d, %d)", mx, my)
+	}
+
+	// When magnetic is disabled (or out of threshold), falls back to grid rounding
+	far := RectI{X: 603, Y: 509, W: 200, H: 200}
+	gx, gy := computeMagneticSnap(far, []RectI{sibling}, workArea, 16, true, 12)
+	if gx != 608 || gy != 512 {
+		t.Fatalf("expected 16px grid fallback (608, 512), got (%d, %d)", gx, gy)
+	}
+
+	ox, oy := computeMagneticSnap(moving, []RectI{sibling}, workArea, 0, false, 12)
+	if ox != moving.X || oy != moving.Y {
+		t.Fatalf("expected no snap when magnetic=false and grid=0, got (%d, %d)", ox, oy)
+	}
+}

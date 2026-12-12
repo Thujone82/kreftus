@@ -21,6 +21,10 @@ const (
 	wMenuResetSize   = 2003
 	wMenuCenter      = 2011
 	wMenuAllDesktops = 2012
+	wMenuStackNext   = 2013
+	wMenuStackPrev   = 2014
+	wMenuStackPause  = 2015
+	wMenuRefreshCard = 2016
 	wMenuLockAsp     = 2004
 	wMenuLockPos   = 2005
 	wMenuLayerDesk = 2006
@@ -39,6 +43,7 @@ type widgetWindow struct {
 	cfg            WidgetConfig
 	ready          bool
 	surfaced       bool
+	peeked         bool
 	pendingRefresh bool
 	surfaceGen     uint64
 }
@@ -165,7 +170,7 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 	if ww.chromium != nil {
 		_ = ww.chromium.Show()
 		ww.chromium.Resize()
-		if prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio {
+		if prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio || stackConfigChanged(prevCfg.Stack, w.Stack) {
 			ww.notifyConfigUpdated()
 		}
 		if ww.pendingRefresh {
@@ -173,6 +178,33 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 			ww.triggerRefresh()
 		}
 	}
+}
+
+func stackConfigChanged(a, b *StackConfig) bool {
+	if (a == nil) != (b == nil) {
+		return true
+	}
+	if a == nil {
+		return false
+	}
+	if a.Direction != b.Direction ||
+		a.RotationMode != b.RotationMode ||
+		a.RotateSeconds != b.RotateSeconds ||
+		a.PauseOnHover != b.PauseOnHover ||
+		a.PauseAfterManualSeconds != b.PauseAfterManualSeconds ||
+		a.WrapAround != b.WrapAround ||
+		a.IndicatorStyle != b.IndicatorStyle ||
+		a.WheelScroll != b.WheelScroll ||
+		a.Paused != b.Paused ||
+		len(a.Items) != len(b.Items) {
+		return true
+	}
+	for i := range a.Items {
+		if a.Items[i] != b.Items[i] {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
@@ -264,8 +296,8 @@ func (ww *widgetWindow) applyVisualStyle() {
 	}
 	_, _, _ = procSetLayeredWindowAttributes.Call(ww.hwnd, 0, uintptr(alpha), lwaAlpha)
 
-	// Z-Order (skip restoring bottom/normal while temporarily surfaced via Locate)
-	if !ww.surfaced {
+	// Z-Order (skip restoring bottom/normal while surfaced via Locate or Widget Peek)
+	if !ww.surfaced && !ww.peeked {
 		switch ww.cfg.ZOrder {
 		case "topmost":
 			_, _, _ = procSetWindowPos.Call(ww.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
@@ -275,6 +307,8 @@ func (ww *widgetWindow) applyVisualStyle() {
 		default:
 			_, _, _ = procSetWindowPos.Call(ww.hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 		}
+	} else if ww.peeked {
+		_, _, _ = procSetWindowPos.Call(ww.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 	}
 
 	// Disable Windows 11 default 8px frame border/rounding so our exact iOS corner radius rules cleanly.
@@ -338,20 +372,21 @@ func (ww *widgetWindow) destroy() {
 	ww.hwnd = 0
 }
 
-func (ww *widgetWindow) notifyConfigUpdated() {
-	if ww.chromium != nil {
-		if !postWebMessage(ww.chromium, "host:syncConfig") {
-			ww.chromium.Eval("window.__scriptedSyncConfig && window.__scriptedSyncConfig();")
-		}
+func (ww *widgetWindow) sendWebMessage(msg string) {
+	if ww.chromium == nil {
+		return
+	}
+	if !postWebMessage(ww.chromium, msg) {
+		ww.chromium.Eval(fmt.Sprintf("window.__scriptedHostMessage && window.__scriptedHostMessage(%q);", msg))
 	}
 }
 
+func (ww *widgetWindow) notifyConfigUpdated() {
+	ww.sendWebMessage("host:syncConfig")
+}
+
 func (ww *widgetWindow) triggerRefresh() {
-	if ww.chromium != nil {
-		if !postWebMessage(ww.chromium, "host:refresh") {
-			ww.chromium.Eval("window.__scriptedRefresh && window.__scriptedRefresh();")
-		}
-	}
+	ww.sendWebMessage("host:refresh")
 }
 
 func (ww *widgetWindow) highlightPulse(dur time.Duration) {
@@ -389,6 +424,9 @@ type widgetBridgeMsg struct {
 	Type       string `json:"type"`
 	Edge       string `json:"edge,omitempty"`
 	ElementURL string `json:"elementUrl,omitempty"`
+	ItemID     string `json:"itemId,omitempty"`
+	Index      int    `json:"index,omitempty"`
+	ActionURL  string `json:"actionUrl,omitempty"`
 }
 
 func (ww *widgetWindow) handleWebMessage(raw string) {
@@ -404,7 +442,11 @@ func (ww *widgetWindow) handleWebMessage(raw string) {
 	case "contextmenu":
 		ww.showContextMenu()
 	case "click":
-		go ww.host.ctrl.HandleWidgetClick(ww.id, msg.ElementURL)
+		go ww.host.ctrl.HandleWidgetClick(ww.id, msg.ItemID, msg.ElementURL)
+	case "stackIndex":
+		go ww.host.ctrl.SetWidgetStackIndex(ww.id, msg.Index)
+	case "action":
+		go ww.host.ctrl.HandleScriptedAction(ww.id, msg.ItemID, msg.ActionURL)
 	}
 }
 
@@ -466,7 +508,22 @@ func (ww *widgetWindow) showContextMenu() {
 	}
 	defer procDestroyMenu.Call(menu)
 
-	appendMenuItem(menu, mfString, wMenuRefresh, "Refresh Now")
+	if cfg.IsStack() {
+		appendMenuItem(menu, mfString, wMenuRefreshCard, "Refresh Active Card")
+		appendMenuItem(menu, mfString, wMenuRefresh, "Refresh All Cards")
+		appendMenuItem(menu, mfString, wMenuStackNext, "Next Card")
+		appendMenuItem(menu, mfString, wMenuStackPrev, "Previous Card")
+		if cfg.Stack.RotationMode != "manual" {
+			pauseFlags := uintptr(mfString)
+			if cfg.Stack.Paused {
+				pauseFlags |= mfChecked
+			}
+			appendMenuItem(menu, pauseFlags, wMenuStackPause, "Pause Stack Rotation")
+		}
+		_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	} else {
+		appendMenuItem(menu, mfString, wMenuRefresh, "Refresh Now")
+	}
 	appendMenuItem(menu, mfString, wMenuEdit, "Edit Widget...")
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 
@@ -538,6 +595,15 @@ func (ww *widgetWindow) handleContextCommand(cmd uint32, cfg WidgetConfig) {
 	switch {
 	case cmd == wMenuRefresh:
 		ww.host.ctrl.TriggerRefresh(cfg.ID)
+	case cmd == wMenuRefreshCard:
+		item := cfg.ActiveItem()
+		ww.host.ctrl.TriggerCardRefresh(cfg.ID, item.ID)
+	case cmd == wMenuStackNext:
+		ww.host.SendWidgetMessage(cfg.ID, "host:stack:next")
+	case cmd == wMenuStackPrev:
+		ww.host.SendWidgetMessage(cfg.ID, "host:stack:prev")
+	case cmd == wMenuStackPause:
+		_, _ = ww.host.ctrl.ToggleWidgetStackPaused(cfg.ID)
 	case cmd == wMenuEdit:
 		ww.host.ShowManager(cfg.ID, false)
 	case cmd == wMenuResetSize:
@@ -581,7 +647,7 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	if ww != nil {
 		switch msg {
 		case wmWindowPosChanging:
-			if ww.cfg.ZOrder == "desktop" && !ww.surfaced {
+			if ww.cfg.ZOrder == "desktop" && !ww.surfaced && !ww.peeked {
 				pos := (*windowPos)(unsafe.Pointer(lp))
 				pos.HwndInsertAfter = hwndBottom
 			}
@@ -618,10 +684,23 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			_, _, _ = procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
 			x, y := int(rc.Left), int(rc.Top)
 			w, h := int(rc.Right-rc.Left), int(rc.Bottom-rc.Top)
-			grid := ww.host.ctrl.store.GetSettings().SnapGrid
-			if grid > 0 && !isShiftPressed() && (x != ww.cfg.X || y != ww.cfg.Y) && w == ww.cfg.Width && h == ww.cfg.Height {
-				snappedX := int(math.Round(float64(x)/float64(grid))) * grid
-				snappedY := int(math.Round(float64(y)/float64(grid))) * grid
+			settings := ww.host.ctrl.store.GetSettings()
+			if !isShiftPressed() && (x != ww.cfg.X || y != ww.cfg.Y) && w == ww.cfg.Width && h == ww.cfg.Height {
+				var others []RectI
+				for id, other := range ww.host.widgets {
+					if id == ww.id || other.hwnd == 0 || !ww.host.shouldShowWidgetOnCurrentDesktop(other.cfg) {
+						continue
+					}
+					var orc winRect
+					_, _, _ = procGetWindowRect.Call(other.hwnd, uintptr(unsafe.Pointer(&orc)))
+					ow := int(orc.Right - orc.Left)
+					oh := int(orc.Bottom - orc.Top)
+					if ow > 0 && oh > 0 {
+						others = append(others, RectI{X: int(orc.Left), Y: int(orc.Top), W: ow, H: oh})
+					}
+				}
+				ax, ay, aw, ah := getActiveMonitorWorkArea(hwnd)
+				snappedX, snappedY := computeMagneticSnap(RectI{X: x, Y: y, W: w, H: h}, others, RectI{X: ax, Y: ay, W: aw, H: ah}, settings.SnapGrid, settings.MagneticSnap, 12)
 				if snappedX != x || snappedY != y {
 					x, y = snappedX, snappedY
 					_, _, _ = procSetWindowPos.Call(hwnd, 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)

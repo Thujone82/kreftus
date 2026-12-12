@@ -83,6 +83,8 @@ var (
 	procAppendMenuW                   = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu                = user32.NewProc("TrackPopupMenu")
 	procChangeWindowMessageFilterEx   = user32.NewProc("ChangeWindowMessageFilterEx")
+	procRegisterHotKey                = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey              = user32.NewProc("UnregisterHotKey")
 
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 	procShellExecuteW    = shell32.NewProc("ShellExecuteW")
@@ -96,6 +98,7 @@ var (
 
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 	procGetOpenFileNameW      = comdlg32.NewProc("GetOpenFileNameW")
+	procGetSaveFileNameW      = comdlg32.NewProc("GetSaveFileNameW")
 
 	procRegOpenKeyExW          = advapi32.NewProc("RegOpenKeyExW")
 	procRegSetValueExW         = advapi32.NewProc("RegSetValueExW")
@@ -135,11 +138,21 @@ const (
 	wmPowerBroadcast    = 0x0218
 	wmExitSizeMove      = 0x0232
 	wmDropFiles         = 0x0233
+	wmHotKey            = 0x0312
 	wmUser              = 0x0400
 	wmApp               = 0x8000
 
 	wmTrayCallback   = wmUser + 50
 	wmAppShowManager = wmUser + 51
+
+	hotkeyIDPeek    = 1
+	hotkeyIDPeekEsc = 2
+
+	modAlt      = 0x0001
+	modControl  = 0x0002
+	modShift    = 0x0004
+	modWin      = 0x0008
+	modNoRepeat = 0x4000
 
 	pbtApmResumeSuspend   = 0x0007
 	pbtApmResumeAutomatic = 0x0012
@@ -165,7 +178,8 @@ const (
 	wmszBottomLeft  = 7
 	wmszBottomRight = 8
 
-	vkShift = 0x10
+	vkShift  = 0x10
+	vkEscape = 0x1B
 
 	swHide           = 0
 	swShow           = 5

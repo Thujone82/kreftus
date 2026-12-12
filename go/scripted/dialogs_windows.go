@@ -27,6 +27,7 @@ const (
 	ofnPathMustExist    = 0x00000800
 	ofnNoChangeDir      = 0x00000008
 	ofnExplorer         = 0x00080000
+	ofnOverwritePrompt  = 0x00000002
 
 	cryptProtectUIForbidden = 0x01
 )
@@ -108,6 +109,66 @@ func openScriptFilesDialog(owner uintptr, initialDir string) ([]string, bool) {
 		out = append(out, filepath.Join(dir, f))
 	}
 	return out, true
+}
+
+func saveBackupFileDialog(owner uintptr, defaultName string) (string, bool) {
+	buf := make([]uint16, 4096)
+	if defaultName != "" {
+		copyUTF16(buf, defaultName)
+	}
+	filter := buildNullSeparatedUTF16(
+		"Scripted Backup Archive (*.zip)", "*.zip",
+		"All Files (*.*)", "*.*",
+	)
+	title := utf16Ptr("Export Scripted Backup")
+	defExt := utf16Ptr("zip")
+	ofn := openFileNameW{
+		lStructSize:  uint32(unsafe.Sizeof(openFileNameW{})),
+		hwndOwner:    owner,
+		lpstrFilter:  &filter[0],
+		nFilterIndex: 1,
+		lpstrFile:    &buf[0],
+		nMaxFile:     uint32(len(buf)),
+		lpstrTitle:   title,
+		lpstrDefExt:  defExt,
+		Flags:        ofnExplorer | ofnOverwritePrompt | ofnPathMustExist | ofnNoChangeDir,
+	}
+	r, _, _ := procGetSaveFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(title)
+	runtime.KeepAlive(defExt)
+	runtime.KeepAlive(buf)
+	if r == 0 {
+		return "", false
+	}
+	return syscall.UTF16ToString(buf), true
+}
+
+func openBackupFileDialog(owner uintptr) (string, bool) {
+	buf := make([]uint16, 4096)
+	filter := buildNullSeparatedUTF16(
+		"Scripted Backup Archive (*.zip)", "*.zip",
+		"All Files (*.*)", "*.*",
+	)
+	title := utf16Ptr("Import Scripted Backup")
+	ofn := openFileNameW{
+		lStructSize:  uint32(unsafe.Sizeof(openFileNameW{})),
+		hwndOwner:    owner,
+		lpstrFilter:  &filter[0],
+		nFilterIndex: 1,
+		lpstrFile:    &buf[0],
+		nMaxFile:     uint32(len(buf)),
+		lpstrTitle:   title,
+		Flags:        ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnNoChangeDir,
+	}
+	r, _, _ := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
+	runtime.KeepAlive(filter)
+	runtime.KeepAlive(title)
+	runtime.KeepAlive(buf)
+	if r == 0 {
+		return "", false
+	}
+	return syscall.UTF16ToString(buf), true
 }
 
 func buildNullSeparatedUTF16(pairs ...string) []uint16 {

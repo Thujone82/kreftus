@@ -20,6 +20,8 @@
   let selectedSizeFormat = "medium";
   let selectedScriptName = "";
   let scriptDirty = false;
+  let selectedStackCardIdx = 0;
+  let draftStack = null;
   let toastTimer = null;
 
   const $ = (id) => document.getElementById(id);
@@ -81,6 +83,13 @@
     lockBtn.textContent = state.settings.allWidgetsLocked ? "🔒" : "🔓";
     lockBtn.title = state.settings.allWidgetsLocked ? "Unlock All Widgets" : "Lock All Widgets";
 
+    const peekBtn = $("btn-peek-widgets");
+    if (peekBtn) {
+      peekBtn.classList.toggle("active-toggle", Boolean(state.peekActive));
+      const hk = (state.settings && state.settings.peekHotkey) || "Ctrl+Alt+W";
+      peekBtn.title = state.peekActive ? "Exit Widget Peek" : `Peek All Widgets (${hk})`;
+    }
+
     renderWidgetList();
     renderSizeGrid();
     populateScriptDropdown();
@@ -125,16 +134,20 @@
       const spec = (state.sizeFormats || []).find((f) => f.id === w.sizeFormat) || { shortLabel: "M" };
       const deskInfo = (state.virtualDesktops || []).find((d) => d.id && w.desktopId && d.id.toLowerCase() === w.desktopId.toLowerCase());
       const deskLabel = w.allDesktops ? "All Desktops" : (deskInfo ? deskInfo.name : "");
+      const isStack = Boolean(w.stack && Array.isArray(w.stack.items) && w.stack.items.length > 0);
+      const subScript = isStack
+        ? `Stack (${w.stack.items.length} cards) · ${w.stack.items.map((it) => it.label || it.scriptName).join(", ")}`
+        : w.scriptName;
       const card = document.createElement("div");
       card.className = "item-card" + (!isCreatingWidget && selectedWidgetId === w.id ? " selected" : "");
       card.innerHTML = `
         <div class="card-top">
           <span class="card-name">${esc(w.name)}</span>
-          <span class="size-pill">${esc(spec.shortLabel)}</span>
+          <span class="size-pill">${esc(spec.shortLabel)}${isStack ? ` · ${w.stack.items.length}` : ""}</span>
         </div>
         <div class="card-meta">
           <span class="status-dot ${esc(st.state || "idle")}"></span>
-          <span>${esc(w.scriptName)}</span>
+          <span>${esc(subScript)}</span>
         </div>
         <div class="card-desc">
           ${w.visible ? "" : "Hidden · "}${w.locked ? "Locked · " : ""}${deskLabel ? esc(deskLabel) + " · " : ""}${w.width}×${w.height} · ${st.lastRun ? "Updated " + fmtRelativeTime(st.lastRun) : "Pending"}
@@ -180,17 +193,20 @@
   }
 
   function populateScriptDropdown() {
-    const sel = $("f-script");
-    const cur = sel.value;
-    sel.innerHTML = "";
-    for (const sc of state.scripts || []) {
-      const opt = document.createElement("option");
-      opt.value = sc.name;
-      opt.textContent = sc.name;
-      sel.appendChild(opt);
-    }
-    if (cur && (state.scripts || []).some((s) => s.name === cur)) {
-      sel.value = cur;
+    for (const id of ["f-script", "sc-script"]) {
+      const sel = $(id);
+      if (!sel) continue;
+      const cur = sel.value;
+      sel.innerHTML = "";
+      for (const sc of state.scripts || []) {
+        const opt = document.createElement("option");
+        opt.value = sc.name;
+        opt.textContent = sc.name;
+        sel.appendChild(opt);
+      }
+      if (cur && (state.scripts || []).some((s) => s.name === cur)) {
+        sel.value = cur;
+      }
     }
   }
 
@@ -205,6 +221,224 @@
     $("refresh-sec-wrap").classList.toggle("hidden", m === "manual");
   }
 
+  function cloneStack(st) {
+    if (!st || !Array.isArray(st.items) || st.items.length === 0) return null;
+    return {
+      items: st.items.map((it) => Object.assign({}, it, { clickAction: Object.assign({ type: "refresh", preferScriptUrl: true }, it.clickAction || {}) })),
+      activeIndex: Number(st.activeIndex) || 0,
+      direction: st.direction || "vertical",
+      rotationMode: st.rotationMode || "manual",
+      rotateSeconds: Number(st.rotateSeconds) || 30,
+      pauseOnHover: st.pauseOnHover !== false,
+      pauseAfterManualSeconds: st.pauseAfterManualSeconds !== undefined ? Number(st.pauseAfterManualSeconds) : 60,
+      wrapAround: st.wrapAround !== false,
+      indicatorStyle: st.indicatorStyle || "auto",
+      wheelScroll: st.wheelScroll !== false,
+      paused: Boolean(st.paused),
+    };
+  }
+
+  function updateStackClickActionFields() {
+    const t = $("sc-click-type").value;
+    $("sc-click-url-box").classList.toggle("hidden", t !== "url");
+    $("sc-click-cmd-box").classList.toggle("hidden", t !== "command");
+  }
+
+  function updateStackRefreshFields() {
+    const m = $("sc-refresh-mode").value;
+    $("sc-refresh-sec-wrap").classList.toggle("hidden", m === "manual");
+  }
+
+  function saveCurrentStackCardEdits() {
+    if (!draftStack || !draftStack.items[selectedStackCardIdx]) return;
+    const it = draftStack.items[selectedStackCardIdx];
+    it.label = $("sc-label").value.trim();
+    it.scriptName = $("sc-script").value;
+    it.widgetParameter = $("sc-param").value;
+    it.scheduleStart = $("sc-win-start").value.trim();
+    it.scheduleEnd = $("sc-win-end").value.trim();
+    it.clickAction = {
+      type: $("sc-click-type").value,
+      url: $("sc-click-url").value.trim(),
+      preferScriptUrl: $("sc-prefer-script-url").checked,
+      command: $("sc-click-cmd").value.trim(),
+      args: $("sc-click-args").value.trim(),
+    };
+    it.refreshMode = $("sc-refresh-mode").value;
+    it.refreshSeconds = parseInt($("sc-refresh-sec").value, 10) || 600;
+  }
+
+  function renderStackEditor() {
+    const isStack = Boolean(draftStack && Array.isArray(draftStack.items) && draftStack.items.length > 0);
+    $("single-script-field").classList.toggle("hidden", isStack);
+    $("single-card-fields").classList.toggle("hidden", isStack);
+    $("stack-summary-field").classList.toggle("hidden", !isStack);
+    $("stack-editor-section").classList.toggle("hidden", !isStack);
+    if (!isStack) return;
+
+    $("stack-mode-badge").textContent = `Smart Stack (${draftStack.items.length} cards)`;
+    selectedStackCardIdx = Math.max(0, Math.min(draftStack.items.length - 1, selectedStackCardIdx));
+
+    const list = $("stack-cards-list");
+    list.innerHTML = "";
+    draftStack.items.forEach((it, idx) => {
+      const row = document.createElement("div");
+      row.className = "stack-card-row" + (idx === selectedStackCardIdx ? " selected" : "");
+      const winStr = it.scheduleStart && it.scheduleEnd ? ` · ${it.scheduleStart}–${it.scheduleEnd}` : "";
+      row.innerHTML = `
+        <input type="checkbox" class="sc-enable-chk" ${it.enabled !== false ? "checked" : ""} title="Enable card">
+        <div class="stack-card-info">
+          <div class="stack-card-title">${esc(it.label || it.scriptName || `Card ${idx + 1}`)}</div>
+          <div class="stack-card-sub">${esc(it.scriptName || "No script")}${it.widgetParameter ? " · param: " + esc(it.widgetParameter) : ""}${esc(winStr)}</div>
+        </div>
+        <div class="stack-card-actions">
+          <button type="button" class="btn-mini sc-up" title="Move up" ${idx === 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="btn-mini sc-dn" title="Move down" ${idx === draftStack.items.length - 1 ? "disabled" : ""}>↓</button>
+          <button type="button" class="btn-mini sc-del" title="Remove card" ${draftStack.items.length <= 1 ? "disabled" : ""}>✕</button>
+        </div>
+      `;
+      row.querySelector(".sc-enable-chk").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        it.enabled = ev.target.checked;
+        renderStackEditor();
+        postPreviewDraft();
+      });
+      row.querySelector(".sc-up").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (idx <= 0) return;
+        saveCurrentStackCardEdits();
+        const tmp = draftStack.items[idx - 1];
+        draftStack.items[idx - 1] = draftStack.items[idx];
+        draftStack.items[idx] = tmp;
+        selectedStackCardIdx = idx - 1;
+        renderStackEditor();
+        postPreviewDraft();
+      });
+      row.querySelector(".sc-dn").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (idx >= draftStack.items.length - 1) return;
+        saveCurrentStackCardEdits();
+        const tmp = draftStack.items[idx + 1];
+        draftStack.items[idx + 1] = draftStack.items[idx];
+        draftStack.items[idx] = tmp;
+        selectedStackCardIdx = idx + 1;
+        renderStackEditor();
+        postPreviewDraft();
+      });
+      row.querySelector(".sc-del").addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (draftStack.items.length <= 1) return;
+        draftStack.items.splice(idx, 1);
+        selectedStackCardIdx = Math.max(0, Math.min(draftStack.items.length - 1, selectedStackCardIdx));
+        renderStackEditor();
+        postPreviewDraft();
+      });
+      row.addEventListener("click", () => {
+        saveCurrentStackCardEdits();
+        selectedStackCardIdx = idx;
+        renderStackEditor();
+      });
+      list.appendChild(row);
+    });
+
+    const card = draftStack.items[selectedStackCardIdx];
+    const editor = $("stack-card-editor");
+    if (card) {
+      editor.classList.remove("hidden");
+      $("sc-editor-title").textContent = `Editing Card ${selectedStackCardIdx + 1} of ${draftStack.items.length}`;
+      $("sc-label").value = card.label || "";
+      populateScriptDropdown();
+      if (card.scriptName) $("sc-script").value = card.scriptName;
+      $("sc-param").value = card.widgetParameter || "";
+      $("sc-win-start").value = card.scheduleStart || "";
+      $("sc-win-end").value = card.scheduleEnd || "";
+      const cAct = card.clickAction || { type: "refresh", preferScriptUrl: true };
+      $("sc-click-type").value = cAct.type || "refresh";
+      $("sc-click-url").value = cAct.url || "";
+      $("sc-prefer-script-url").checked = Boolean(cAct.preferScriptUrl);
+      $("sc-click-cmd").value = cAct.command || "";
+      $("sc-click-args").value = cAct.args || "";
+      updateStackClickActionFields();
+      $("sc-refresh-mode").value = card.refreshMode || "auto";
+      $("sc-refresh-sec").value = String(card.refreshSeconds || 600);
+      updateStackRefreshFields();
+    } else {
+      editor.classList.add("hidden");
+    }
+
+    $("st-direction").value = draftStack.direction || "vertical";
+    $("st-rotation").value = draftStack.rotationMode || "manual";
+    $("st-rotate-sec").value = String(draftStack.rotateSeconds || 30);
+    $("st-cooldown").value = String(draftStack.pauseAfterManualSeconds !== undefined ? draftStack.pauseAfterManualSeconds : 60);
+    $("st-indicator").value = draftStack.indicatorStyle || "auto";
+    $("st-pause-hover").checked = draftStack.pauseOnHover !== false;
+    $("st-wrap").checked = draftStack.wrapAround !== false;
+    $("st-wheel").checked = draftStack.wheelScroll !== false;
+  }
+
+  function buildWidgetDraftPayload() {
+    const existing = !isCreatingWidget && selectedWidgetId ? state.widgets.find((w) => w.id === selectedWidgetId) : null;
+    if (draftStack) {
+      saveCurrentStackCardEdits();
+      draftStack.direction = $("st-direction").value;
+      draftStack.rotationMode = $("st-rotation").value;
+      draftStack.rotateSeconds = parseInt($("st-rotate-sec").value, 10) || 30;
+      draftStack.pauseAfterManualSeconds = parseInt($("st-cooldown").value, 10);
+      if (isNaN(draftStack.pauseAfterManualSeconds)) draftStack.pauseAfterManualSeconds = 60;
+      draftStack.indicatorStyle = $("st-indicator").value;
+      draftStack.pauseOnHover = $("st-pause-hover").checked;
+      draftStack.wrapAround = $("st-wrap").checked;
+      draftStack.wheelScroll = $("st-wheel").checked;
+    }
+
+    const firstCard = draftStack && draftStack.items && draftStack.items[0];
+    return Object.assign({}, existing || {}, {
+      id: existing ? existing.id : "",
+      name: $("f-name").value.trim(),
+      scriptName: firstCard ? firstCard.scriptName : $("f-script").value,
+      sizeFormat: selectedSizeFormat,
+      widgetParameter: firstCard ? firstCard.widgetParameter : $("f-param").value,
+      clickAction: firstCard ? firstCard.clickAction : {
+        type: $("f-click-type").value,
+        url: $("f-click-url").value.trim(),
+        preferScriptUrl: $("f-prefer-script-url").checked,
+        command: $("f-click-cmd").value.trim(),
+        args: $("f-click-args").value.trim(),
+      },
+      refreshMode: firstCard ? firstCard.refreshMode : $("f-refresh-mode").value,
+      refreshSeconds: firstCard ? firstCard.refreshSeconds : (parseInt($("f-refresh-sec").value, 10) || 600),
+      stack: draftStack ? cloneStack(draftStack) : null,
+      zOrder: $("f-zorder").value,
+      cornerStyle: $("f-corners").value,
+      opacity: (parseInt($("f-opacity").value, 10) || 100) / 100,
+      lockAspectRatio: $("f-lock-aspect").checked,
+      locked: $("f-locked").checked,
+      allDesktops: $("f-all-desktops").checked,
+      visible: $("f-visible").checked,
+    });
+  }
+
+  let previewFrameReady = false;
+  function postPreviewDraft() {
+    const frame = $("widget-preview-frame");
+    updatePreviewScaleLabel($("widget-preview-stage"), $("preview-dims"), selectedSizeFormat);
+    const draft = buildWidgetDraftPayload();
+    if (!draft.scriptName && !(draft.stack && draft.stack.items && draft.stack.items.length > 0)) return;
+    if (!previewFrameReady || !frame.contentWindow || !frame.src || frame.src === "about:blank") {
+      const refScript = draft.scriptName || (draft.stack && draft.stack.items[0] && draft.stack.items[0].scriptName) || "";
+      if (!refScript) return;
+      frame.onload = () => {
+        previewFrameReady = true;
+        if (frame.contentWindow) {
+          frame.contentWindow.postMessage({ type: "preview:draft", draft: buildWidgetDraftPayload() }, "*");
+        }
+      };
+      frame.src = `/widget/?preview=1&script=${encodeURIComponent(refScript)}&size=${encodeURIComponent(selectedSizeFormat)}&param=${encodeURIComponent(draft.widgetParameter || "")}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
+      return;
+    }
+    frame.contentWindow.postMessage({ type: "preview:draft", draft }, "*");
+  }
+
   let lastLoadedWidgetSnapshot = "";
 
   function loadWidgetIntoForm(w, forceReloadPreview) {
@@ -215,7 +449,7 @@
     const st = (state.statuses && state.statuses[w.id]) || {};
     $("editor-heading").textContent = isCreatingWidget ? "Add Desktop Widget" : w.name;
     $("editor-status-line").textContent = isCreatingWidget
-      ? "Configure your new borderless Scriptable widget"
+      ? "Configure your new borderless Scriptable widget or Smart Stack"
       : st.lastError
       ? `Error: ${st.lastError}`
       : st.lastRun
@@ -244,6 +478,10 @@
     selectedSizeFormat = w.sizeFormat || "medium";
     renderSizeGrid();
 
+    draftStack = cloneStack(w.stack);
+    selectedStackCardIdx = 0;
+    renderStackEditor();
+
     const act = w.clickAction || { type: "refresh" };
     $("f-click-type").value = act.type || "refresh";
     $("f-click-url").value = act.url || "";
@@ -270,17 +508,13 @@
     $("f-visible").checked = w.visible !== false;
 
     if (forceReloadPreview) {
+      previewFrameReady = false;
       refreshWidgetPreview();
     }
   }
 
   function refreshWidgetPreview() {
-    const scriptName = $("f-script").value;
-    updatePreviewScaleLabel($("widget-preview-stage"), $("preview-dims"), selectedSizeFormat);
-    if (!scriptName) return;
-    const param = $("f-param").value || "";
-    const url = `/widget/?preview=1&script=${encodeURIComponent(scriptName)}&size=${encodeURIComponent(selectedSizeFormat)}&param=${encodeURIComponent(param)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
-    $("widget-preview-frame").src = url;
+    postPreviewDraft();
   }
 
   function startAddWidget(prefillScript) {
@@ -312,31 +546,9 @@
   async function saveWidgetForm(e) {
     e.preventDefault();
     const existing = !isCreatingWidget && selectedWidgetId ? state.widgets.find((w) => w.id === selectedWidgetId) : null;
-    const payload = Object.assign({}, existing || {}, {
-      id: existing ? existing.id : "",
-      name: $("f-name").value.trim(),
-      scriptName: $("f-script").value,
-      sizeFormat: selectedSizeFormat,
-      widgetParameter: $("f-param").value,
-      clickAction: {
-        type: $("f-click-type").value,
-        url: $("f-click-url").value.trim(),
-        preferScriptUrl: $("f-prefer-script-url").checked,
-        command: $("f-click-cmd").value.trim(),
-        args: $("f-click-args").value.trim(),
-      },
-      refreshMode: $("f-refresh-mode").value,
-      refreshSeconds: parseInt($("f-refresh-sec").value, 10) || 600,
-      zOrder: $("f-zorder").value,
-      cornerStyle: $("f-corners").value,
-      opacity: (parseInt($("f-opacity").value, 10) || 100) / 100,
-      lockAspectRatio: $("f-lock-aspect").checked,
-      locked: $("f-locked").checked,
-      allDesktops: $("f-all-desktops").checked,
-      visible: $("f-visible").checked,
-    });
+    const payload = buildWidgetDraftPayload();
 
-    if (!payload.scriptName) {
+    if (!payload.scriptName && !(payload.stack && payload.stack.items && payload.stack.items.length > 0)) {
       showToast("Please select or import a Scriptable script first.");
       return;
     }
@@ -445,16 +657,89 @@
   let updateDownloadUrl = "https://kreft.us/go/scripted/bin/win/x64/scripted.exe";
   let updateProjectUrl = "https://kreft.us/scripted/";
 
+  function syncPeekPresetUI(hk) {
+    const preset = $("set-peek-preset");
+    const input = $("set-peek-hotkey");
+    if (!preset || !input) return;
+    const opts = ["Ctrl+Alt+W", "Ctrl+Shift+W", "Alt+Space", "Win+Alt+W", ""];
+    const match = opts.find((o) => o.toLowerCase() === String(hk || "").trim().toLowerCase());
+    if (match !== undefined) {
+      preset.value = match;
+    } else {
+      preset.value = "__custom__";
+    }
+    input.value = hk || "";
+  }
+
+  function renderProfiles() {
+    const list = $("profile-list");
+    if (!list) return;
+    const profiles = state.profiles || [];
+    const activeId = (state.settings && state.settings.activeProfile) || "";
+    if (profiles.length === 0) {
+      list.innerHTML = `<div class="muted" style="font-size:12px;">No saved profiles yet. Arrange your desktop widgets and save a layout above.</div>`;
+      return;
+    }
+    list.innerHTML = "";
+    for (const p of profiles) {
+      const row = document.createElement("div");
+      row.className = "profile-row";
+      const isAct = p.id === activeId;
+      const wCount = Array.isArray(p.widgets) ? p.widgets.length : 0;
+      row.innerHTML = `
+        <div class="profile-meta">
+          <strong>${esc(p.name)}</strong>
+          <span class="muted">${wCount} widget${wCount === 1 ? "" : "s"}</span>
+          ${isAct ? `<span class="profile-active-tag">Active</span>` : ""}
+        </div>
+        <div class="inline-row">
+          <button type="button" class="btn-mini btn-accent prof-load">Load</button>
+          <button type="button" class="btn-mini prof-save" title="Overwrite this profile with current widgets">Overwrite</button>
+          <button type="button" class="btn-mini prof-del" title="Delete profile">✕</button>
+        </div>
+      `;
+      row.querySelector(".prof-load").addEventListener("click", async () => {
+        try {
+          await api("/api/profiles/switch", { method: "POST", body: { id: p.id } });
+          selectedWidgetId = null;
+          lastLoadedWidgetSnapshot = "";
+          await fetchState();
+          showToast(`Loaded profile "${p.name}"`);
+        } catch (err) {
+          showToast(`Switch failed: ${err.message}`);
+        }
+      });
+      row.querySelector(".prof-save").addEventListener("click", async () => {
+        try {
+          await api("/api/profiles", { method: "POST", body: { name: p.name } });
+          await fetchState();
+          showToast(`Updated profile "${p.name}"`);
+        } catch (err) {
+          showToast(`Save failed: ${err.message}`);
+        }
+      });
+      row.querySelector(".prof-del").addEventListener("click", async () => {
+        await api(`/api/profiles/${encodeURIComponent(p.id)}`, { method: "DELETE" });
+        await fetchState();
+        showToast(`Deleted profile "${p.name}"`);
+      });
+      list.appendChild(row);
+    }
+  }
+
   function renderSettings() {
     const s = state.settings || {};
     $("set-theme").value = s.theme || "dark";
     $("set-snap").value = String(s.snapGrid || 0);
+    $("set-magnetic-snap").checked = s.magneticSnap !== false;
+    syncPeekPresetUI(s.peekHotkey || "");
     $("set-autostart").checked = Boolean(s.startWithWindows);
     $("set-minimized").checked = Boolean(s.startMinimized);
     $("set-storage-dir").textContent = state.storageDir || "";
+    renderProfiles();
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.1.2"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.2.0"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);
@@ -573,13 +858,130 @@
     await fetchState();
   });
 
+  $("btn-peek-widgets").addEventListener("click", async () => {
+    await api("/api/peek/toggle", { method: "POST" });
+    await fetchState();
+  });
+
+  // --- Smart Stack Editor Events ---
+  $("btn-promote-stack").addEventListener("click", () => {
+    const primaryScript = $("f-script").value || (state.scripts[0] ? state.scripts[0].name : "");
+    const secondScript = (state.scripts || []).find((s) => s.name !== primaryScript)?.name || primaryScript;
+    const baseName = $("f-name").value.trim() || primaryScript.replace(/\.js$/i, "");
+    draftStack = {
+      items: [
+        {
+          id: "c" + Date.now().toString(36) + "a",
+          label: baseName,
+          scriptName: primaryScript,
+          widgetParameter: $("f-param").value,
+          clickAction: {
+            type: $("f-click-type").value || "refresh",
+            url: $("f-click-url").value.trim(),
+            preferScriptUrl: $("f-prefer-script-url").checked,
+            command: $("f-click-cmd").value.trim(),
+            args: $("f-click-args").value.trim(),
+          },
+          refreshMode: $("f-refresh-mode").value || "auto",
+          refreshSeconds: parseInt($("f-refresh-sec").value, 10) || 600,
+          enabled: true,
+        },
+        {
+          id: "c" + Date.now().toString(36) + "b",
+          label: secondScript ? secondScript.replace(/\.js$/i, "") : "Card 2",
+          scriptName: secondScript,
+          widgetParameter: "",
+          clickAction: { type: "refresh", preferScriptUrl: true },
+          refreshMode: "auto",
+          refreshSeconds: state.settings.defaultRefreshSeconds || 600,
+          enabled: true,
+        },
+      ],
+      activeIndex: 0,
+      direction: "vertical",
+      rotationMode: "manual",
+      rotateSeconds: 30,
+      pauseOnHover: true,
+      pauseAfterManualSeconds: 60,
+      wrapAround: true,
+      indicatorStyle: "auto",
+      wheelScroll: true,
+      paused: false,
+    };
+    selectedStackCardIdx = 1;
+    renderStackEditor();
+    postPreviewDraft();
+  });
+
+  $("btn-stack-flatten").addEventListener("click", () => {
+    if (!draftStack || !draftStack.items || draftStack.items.length === 0) return;
+    saveCurrentStackCardEdits();
+    const keep = draftStack.items[selectedStackCardIdx] || draftStack.items[0];
+    draftStack = null;
+    if (keep) {
+      $("f-script").value = keep.scriptName || "";
+      $("f-param").value = keep.widgetParameter || "";
+      const act = keep.clickAction || { type: "refresh" };
+      $("f-click-type").value = act.type || "refresh";
+      $("f-click-url").value = act.url || "";
+      $("f-prefer-script-url").checked = Boolean(act.preferScriptUrl);
+      $("f-click-cmd").value = act.command || "";
+      $("f-click-args").value = act.args || "";
+      updateClickActionFields();
+      $("f-refresh-mode").value = keep.refreshMode || "auto";
+      $("f-refresh-sec").value = String(keep.refreshSeconds || 600);
+      updateRefreshFields();
+    }
+    renderStackEditor();
+    postPreviewDraft();
+  });
+
+  $("btn-stack-add-card").addEventListener("click", () => {
+    if (!draftStack) return;
+    saveCurrentStackCardEdits();
+    const defaultScript = (state.scripts[0] && state.scripts[0].name) || "";
+    draftStack.items.push({
+      id: "c" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      label: defaultScript ? defaultScript.replace(/\.js$/i, "") : `Card ${draftStack.items.length + 1}`,
+      scriptName: defaultScript,
+      widgetParameter: "",
+      clickAction: { type: "refresh", preferScriptUrl: true },
+      refreshMode: "auto",
+      refreshSeconds: state.settings.defaultRefreshSeconds || 600,
+      enabled: true,
+    });
+    selectedStackCardIdx = draftStack.items.length - 1;
+    renderStackEditor();
+    postPreviewDraft();
+  });
+
+  ["sc-label", "sc-script", "sc-param", "sc-win-start", "sc-win-end", "sc-click-type", "sc-click-url", "sc-prefer-script-url", "sc-click-cmd", "sc-click-args", "sc-refresh-mode", "sc-refresh-sec"].forEach((id) => {
+    $(id).addEventListener("change", () => {
+      if (id === "sc-click-type") updateStackClickActionFields();
+      if (id === "sc-refresh-mode") updateStackRefreshFields();
+      saveCurrentStackCardEdits();
+      renderStackEditor();
+      postPreviewDraft();
+    });
+  });
+
+  ["st-direction", "st-rotation", "st-rotate-sec", "st-cooldown", "st-indicator", "st-pause-hover", "st-wrap", "st-wheel"].forEach((id) => {
+    $(id).addEventListener("change", postPreviewDraft);
+  });
+
+  $("btn-stack-import").addEventListener("click", importViaDialog);
+
   async function importViaDialog() {
     try {
       const res = await api("/api/scripts/import-dialog", { method: "POST" });
       if (res.imported && res.imported.length > 0) {
         await fetchState();
         showToast(`Imported ${res.imported.length} script(s)`);
-        if (isCreatingWidget || activeTab === "widgets") {
+        if (draftStack && draftStack.items && draftStack.items[selectedStackCardIdx]) {
+          draftStack.items[selectedStackCardIdx].scriptName = res.imported[0];
+          renderStackEditor();
+          postPreviewDraft();
+        } else if (isCreatingWidget || activeTab === "widgets") {
           $("f-script").value = res.imported[0];
           if (isCreatingWidget) $("f-name").value = res.imported[0].replace(/\.js$/i, "");
           refreshWidgetPreview();
@@ -740,20 +1142,87 @@
     await fetchState();
   });
 
+  $("set-peek-preset").addEventListener("change", () => {
+    const v = $("set-peek-preset").value;
+    if (v !== "__custom__") {
+      $("set-peek-hotkey").value = v;
+    } else {
+      $("set-peek-hotkey").focus();
+    }
+  });
+
+  $("set-peek-hotkey").addEventListener("input", () => {
+    syncPeekPresetUI($("set-peek-hotkey").value);
+  });
+
+  $("btn-test-peek").addEventListener("click", async () => {
+    await api("/api/peek/toggle", { method: "POST" });
+    await fetchState();
+  });
+
   $("btn-save-settings").addEventListener("click", async () => {
     const next = Object.assign({}, state.settings, {
       theme: $("set-theme").value,
       snapGrid: parseInt($("set-snap").value, 10) || 0,
+      magneticSnap: $("set-magnetic-snap").checked,
+      peekHotkey: $("set-peek-hotkey").value.trim(),
       startWithWindows: $("set-autostart").checked,
       startMinimized: $("set-minimized").checked,
     });
-    await api("/api/settings", { method: "POST", body: next });
-    await fetchState();
-    showToast("Settings saved");
+    try {
+      await api("/api/settings", { method: "POST", body: next });
+      await fetchState();
+      showToast("Settings saved");
+    } catch (err) {
+      await fetchState();
+      showToast(`Settings warning: ${err.message}`);
+    }
+  });
+
+  $("btn-save-profile").addEventListener("click", async () => {
+    const name = $("profile-new-name").value.trim();
+    if (!name) {
+      showToast("Enter a profile name");
+      return;
+    }
+    try {
+      await api("/api/profiles", { method: "POST", body: { name } });
+      $("profile-new-name").value = "";
+      await fetchState();
+      showToast(`Saved profile "${name}"`);
+    } catch (err) {
+      showToast(`Profile error: ${err.message}`);
+    }
   });
 
   $("btn-open-data").addEventListener("click", () => api("/api/open-data-dir", { method: "POST" }));
   $("btn-open-scripts").addEventListener("click", () => api("/api/open-scripts-dir", { method: "POST" }));
+  $("btn-export-backup").addEventListener("click", async () => {
+    try {
+      const includeKeychain = $("chk-backup-keychain").checked;
+      const res = await api("/api/backup/export-dialog", { method: "POST", body: { includeKeychain } });
+      if (!res.cancelled && res.path) {
+        showToast("Backup exported successfully");
+      }
+    } catch (err) {
+      showToast(`Backup export failed: ${err.message}`);
+    }
+  });
+
+  $("btn-import-backup").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/backup/import-dialog", { method: "POST" });
+      if (!res.cancelled && res.summary) {
+        selectedWidgetId = null;
+        lastLoadedWidgetSnapshot = "";
+        await fetchState();
+        showToast(`Restored ${res.summary.scripts} script(s), ${res.summary.widgets} widget(s)`);
+      }
+    } catch (err) {
+      showToast(`Backup import failed: ${err.message}`);
+    }
+  });
+
   $("btn-quit-app").addEventListener("click", () => api("/api/quit", { method: "POST" }));
 
   $("btn-check-update").addEventListener("click", async () => {
@@ -761,6 +1230,7 @@
     const pill = $("upd-pill");
     const detail = $("upd-detail");
     const dlBtn = $("btn-download-update");
+    const instBtn = $("btn-install-update");
 
     btn.disabled = true;
     btn.textContent = "Checking...";
@@ -785,6 +1255,7 @@
       if (res.status === "up_to_date") {
         pill.textContent = "Up to date";
         dlBtn.classList.add("hidden");
+        instBtn.classList.add("hidden");
         if (res.latestMessage) {
           detail.textContent = `Latest: ${res.latestMessage}`;
           detail.classList.remove("hidden");
@@ -793,6 +1264,7 @@
       } else if (res.status === "update_available") {
         pill.textContent = "Update available";
         dlBtn.classList.remove("hidden");
+        instBtn.classList.toggle("hidden", !res.canSelfUpdate);
         if (latestVer && res.latestMessage) {
           detail.textContent = `New version ${latestVer} available: ${res.latestMessage}`;
         } else if (latestVer) {
@@ -807,6 +1279,7 @@
       } else if (res.status === "dev") {
         pill.textContent = "Dev build";
         dlBtn.classList.remove("hidden");
+        instBtn.classList.add("hidden");
         if (res.latestMessage) {
           detail.textContent = `Development build · Latest published: ${res.latestMessage}`;
           detail.classList.remove("hidden");
@@ -814,6 +1287,7 @@
       } else {
         pill.textContent = "Check failed";
         dlBtn.classList.add("hidden");
+        instBtn.classList.add("hidden");
         detail.textContent = res.error || "Unable to reach update server.";
         detail.classList.remove("hidden");
       }
@@ -821,11 +1295,29 @@
       pill.className = "update-pill error";
       pill.textContent = "Check failed";
       dlBtn.classList.add("hidden");
+      instBtn.classList.add("hidden");
       detail.textContent = err.message || "Update check failed";
       detail.classList.remove("hidden");
     } finally {
       btn.disabled = false;
       btn.textContent = "Check for Updates";
+    }
+  });
+
+  $("btn-install-update").addEventListener("click", async () => {
+    const instBtn = $("btn-install-update");
+    const chkBtn = $("btn-check-update");
+    instBtn.disabled = true;
+    chkBtn.disabled = true;
+    instBtn.textContent = "Downloading & Verifying...";
+    try {
+      const res = await api("/api/install-update", { method: "POST" });
+      showToast(`Verified v${res.version || "latest"} — restarting Scripted...`);
+    } catch (err) {
+      instBtn.disabled = false;
+      chkBtn.disabled = false;
+      instBtn.textContent = "Install & Restart";
+      showToast(`Update failed: ${err.message}`);
     }
   });
 
@@ -919,13 +1411,32 @@
     }
   };
 
+  window.__scriptedFocusScript = (name) => {
+    switchTab("scripts");
+    const target = String(name || "").trim();
+    if (!target) {
+      $("btn-new-script").click();
+      return;
+    }
+    const normTarget = target.replace(/\.js$/i, "").toLowerCase();
+    const match = (state.scripts || []).find((s) => s.name.replace(/\.js$/i, "").toLowerCase() === normTarget);
+    if (match) {
+      loadScriptIntoEditor(match.name);
+    } else {
+      loadScriptIntoEditor(target.endsWith(".js") ? target : `${target}.js`);
+    }
+  };
+
   const urlParams = new URLSearchParams(window.location.search);
   const initAction = urlParams.get("action") || "";
   const initWidget = urlParams.get("widget") || "";
+  const initScript = urlParams.get("script");
 
   fetchState().then(() => {
     if (initAction === "add") {
       startAddWidget();
+    } else if (initScript !== null) {
+      window.__scriptedFocusScript(initScript);
     } else if (initWidget) {
       window.__scriptedFocusWidget(initWidget);
     }

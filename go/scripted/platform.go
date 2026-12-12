@@ -25,6 +25,8 @@ type PlatformHost interface {
 	RemoveWidget(id string)
 	// RefreshWidget triggers script re-execution in the widget's WebView.
 	RefreshWidget(id string)
+	// SendWidgetMessage delivers a host message string to the widget's WebView.
+	SendWidgetMessage(id, msg string)
 	// FocusWidget briefly highlights / brings attention to a widget window.
 	FocusWidget(id string)
 	// CenterWidget moves a widget onto the active virtual desktop and centers it on the active monitor.
@@ -58,4 +60,16 @@ type PlatformHost interface {
 	CurrentDesktopID() string
 	// VirtualDesktops returns all currently existing OS Virtual Desktops.
 	VirtualDesktops() []VirtualDesktopInfo
+
+	// TogglePeek toggles the global Widget Peek overlay on the current Virtual Desktop.
+	TogglePeek()
+	// IsPeekActive reports whether Widget Peek overlay is currently active.
+	IsPeekActive() bool
+	// UpdatePeekHotkey registers or clears the global OS hotkey for Widget Peek.
+	UpdatePeekHotkey(spec string) error
+
+	// SaveBackupFileDialog prompts the user for a .zip destination to save a backup archive.
+	SaveBackupFileDialog(defaultName string) (string, bool)
+	// OpenBackupFileDialog prompts the user to select a .zip backup archive to restore.
+	OpenBackupFileDialog() (string, bool)
 }

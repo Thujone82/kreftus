@@ -49,16 +49,6 @@ if ($typesContent -notmatch 'appVersion\s*=\s*"([^"]+)"') {
 }
 $appVer = $Matches[1]
 
-$manifestObj = [ordered]@{
-    version   = $appVer
-    buildTime = $buildUtc
-    commit    = $gitSha
-}
-$manifestJson = ($manifestObj | ConvertTo-Json) -replace "`r?`n", "`r`n"
-$manifestPath = Join-Path $PSScriptRoot "version.json"
-[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "Wrote version.json (v$appVer)" -ForegroundColor DarkGray
-
 $ldflags = "-s -w -H=windowsgui -X main.buildCommit=$gitSha -X main.buildTime=$buildUtc"
 $rcFile = Join-Path $PSScriptRoot "scripted.rc"
 $icoFile = Join-Path $PSScriptRoot "scripted.ico"
@@ -117,5 +107,21 @@ if ($upx.IsPresent) {
 } else {
     Write-Host "UPX compression disabled by default. Pass -upx to enable." -ForegroundColor DarkGray
 }
+
+$hashX86 = (Get-FileHash -Algorithm SHA256 "./bin/win/x86/scripted.exe").Hash.ToLowerInvariant()
+$hashX64 = (Get-FileHash -Algorithm SHA256 "./bin/win/x64/scripted.exe").Hash.ToLowerInvariant()
+$manifestObj = [ordered]@{
+    version   = $appVer
+    buildTime = $buildUtc
+    commit    = $gitSha
+    sha256    = [ordered]@{
+        amd64 = $hashX64
+        "386" = $hashX86
+    }
+}
+$manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) -replace "`r?`n", "`r`n"
+$manifestPath = Join-Path $PSScriptRoot "version.json"
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Host "Wrote version.json (v$appVer, amd64=$($hashX64.Substring(0,8))..., 386=$($hashX86.Substring(0,8))...)" -ForegroundColor DarkGray
 
 Write-Host "Build process completed successfully!" -ForegroundColor Green

@@ -674,13 +674,13 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>Scripted v1.1.2</h2>
-                            <p class="project-intro">Lightweight Windows desktop app written in Go (zero console window, Edge WebView2) that brings iOS <a href="https://docs.scriptable.app/" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Scriptable</a> JavaScript widgets to your desktop.</p>
+                            <h2>Scripted v1.2.0</h2>
+                            <p class="project-intro">Lightweight Windows desktop app written in Go (zero console window, Edge WebView2) that brings iOS <a href="https://docs.scriptable.app/" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Scriptable</a> JavaScript widgets and Smart Stacks to your desktop.</p>
                             <ul class="project-details">
-                                <li><b>System Tray &amp; Borderless Widgets:</b> Lives in the system tray (auto-hides the Manager on launch once widgets are configured) and renders chromeless, rounded desktop widgets hidden from the Taskbar and Alt+Tab.</li>
-                                <li><b>Drag, Dynamic-Stretch Resize &amp; Click Actions:</b> Smooth drag positioning, 8-edge scaling that stretches contents while preserving the chosen size format (Small through Extra Large Portrait &amp; Lock Screen), and per-widget click actions (Refresh, Open URL, Run Command/App, Manager).</li>
-                                <li><b>Virtual Desktops &amp; Recovery:</b> Spawns on your active monitor and Virtual Desktop, with <b>Locate</b> (surfaces buried widgets for 5 seconds) and <b>Center Widget</b> recovery.</li>
-                                <li><b>Scriptable Runtime:</b> Top-level <code>await</code>, <code>ListWidget</code>/<code>WidgetStack</code>, HiDPI Canvas <code>DrawContext</code>, built-in vector <code>SFSymbol</code> library, CORS-free Go <code>Request</code> proxy, persistent sandboxed <code>FileManager</code>, and DPAPI <code>Keychain</code>.</li>
+                                <li><b>Smart Stacks:</b> Combine multiple scripts or parameterized cards into one widget with 60fps vertical/horizontal swiping, mouse wheel cycling, auto-hiding page dots, interval rotation, time-of-day windows, and script-driven <code>widget.relevance</code> priority alerts.</li>
+                                <li><b>Interactive <code>scriptable://</code> Actions &amp; Widget Peek:</b> Build cross-compatible live tabs, toggles, and refresh buttons via <code>Script.actionURL()</code> and <code>args.queryParameters</code>; press <code>Ctrl+Alt+W</code> anytime to float widgets above open apps.</li>
+                                <li><b>Magnetic Snap, Virtual Desktops &amp; Profiles:</b> Snap widget edges cleanly to neighbors and screen margins, isolate widgets per Virtual Desktop, switch saved <b>Desktop Profiles</b> from the tray, and export/import portable <code>.zip</code> backups.</li>
+                                <li><b>Scriptable Runtime &amp; Self-Updater:</b> Top-level <code>await</code>, <code>ListWidget</code>/<code>WidgetStack</code>, HiDPI Canvas, vector <code>SFSymbol</code> library, CORS-free <code>Request</code> proxy, <code>FileManager</code>, DPAPI <code>Keychain</code>, and SHA-256 verified one-click updates.</li>
                             </ul>
                             <p class="project-readme-link"><a href="./go/scripted/README.html" onclick="event.stopPropagation()">Full documentation (README)</a></p>
                         </div>

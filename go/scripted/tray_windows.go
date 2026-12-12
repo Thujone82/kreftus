@@ -20,12 +20,14 @@ const (
 	wmLButtonDblClk = 0x0203
 	wmRButtonUp     = 0x0205
 
-	trayCmdOpen       = 1001
-	trayCmdAddWidget  = 1002
-	trayCmdRefreshAll = 1003
-	trayCmdToggleHide = 1004
-	trayCmdToggleLock = 1005
-	trayCmdExit       = 1006
+	trayCmdOpen        = 1001
+	trayCmdAddWidget   = 1002
+	trayCmdRefreshAll  = 1003
+	trayCmdToggleHide  = 1004
+	trayCmdToggleLock  = 1005
+	trayCmdExit        = 1006
+	trayCmdPeek        = 1007
+	trayCmdProfileBase = 1100
 )
 
 type notifyIconDataW struct {
@@ -82,7 +84,7 @@ func (t *trayIcon) remove() {
 	t.added = false
 }
 
-func showTrayMenu(hwnd uintptr, allHidden, allLocked bool) uint32 {
+func showTrayMenu(hwnd uintptr, allHidden, allLocked, peekActive bool, peekHotkey string, profiles []LayoutProfile, activeProfile string) uint32 {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
 		return 0
@@ -91,6 +93,17 @@ func showTrayMenu(hwnd uintptr, allHidden, allLocked bool) uint32 {
 
 	appendMenuItem(menu, mfString, trayCmdOpen, "Open Scripted Manager")
 	appendMenuItem(menu, mfString, trayCmdAddWidget, "Add Widget...")
+	peekLabel := "Peek Widgets"
+	if peekActive {
+		peekLabel = "Exit Widget Peek"
+	} else if peekHotkey != "" {
+		peekLabel = "Peek Widgets (" + peekHotkey + ")"
+	}
+	peekFlags := uintptr(mfString)
+	if peekActive {
+		peekFlags |= mfChecked
+	}
+	appendMenuItem(menu, peekFlags, trayCmdPeek, peekLabel)
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	appendMenuItem(menu, mfString, trayCmdRefreshAll, "Refresh All Widgets")
 	hideLabel := "Hide All Widgets"
@@ -103,6 +116,19 @@ func showTrayMenu(hwnd uintptr, allHidden, allLocked bool) uint32 {
 		lockFlags |= mfChecked
 	}
 	appendMenuItem(menu, lockFlags, trayCmdToggleLock, "Lock All Widgets")
+	if len(profiles) > 0 {
+		profMenu, _, _ := procCreatePopupMenu.Call()
+		if profMenu != 0 {
+			for i, p := range profiles {
+				fl := uintptr(mfString)
+				if p.ID == activeProfile {
+					fl |= mfChecked
+				}
+				appendMenuItem(profMenu, fl, uintptr(trayCmdProfileBase+i), p.Name)
+			}
+			appendMenuItem(menu, mfPopup, profMenu, "Profiles")
+		}
+	}
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	appendMenuItem(menu, mfString, trayCmdExit, "Exit Scripted")
 

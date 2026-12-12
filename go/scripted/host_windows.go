@@ -5,11 +5,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -33,6 +35,10 @@ type winHost struct {
 
 	widgets      map[string]*widgetWindow
 	curDesktopID string
+
+	peekActive    atomic.Bool
+	peekHotkeyReg bool
+	peekEscReg    bool
 
 	ctrl   *AppController
 	server *LocalServer
@@ -135,6 +141,12 @@ func (h *winHost) Run(startMinimized bool) error {
 	if !startMinimized {
 		if err := h.ensureManagerWindow("", false); err != nil {
 			return err
+		}
+	}
+
+	if cfg0 := h.ctrl.store.GetSettings(); cfg0.PeekHotkey != "" {
+		if err := h.applyPeekHotkeyUI(cfg0.PeekHotkey); err != nil {
+			h.ctrl.AppendLog("", "system", "warn", err.Error())
 		}
 	}
 
@@ -287,8 +299,10 @@ func (h *winHost) ensureManagerWindow(focusWidgetID string, openAdd bool) error 
 	navURL := h.server.ManagerURL()
 	if openAdd {
 		navURL += "&action=add"
+	} else if strings.HasPrefix(focusWidgetID, "script:") {
+		navURL += "&script=" + url.QueryEscape(strings.TrimPrefix(focusWidgetID, "script:"))
 	} else if focusWidgetID != "" {
-		navURL += "&widget=" + focusWidgetID
+		navURL += "&widget=" + url.QueryEscape(focusWidgetID)
 	}
 	chromium.Navigate(navURL)
 	chromium.Focus()
@@ -328,6 +342,7 @@ func (h *winHost) dispatchUI(fn func()) {
 }
 
 func (h *winHost) cleanupAll() {
+	h.unregisterPeekHotkeysUI()
 	for id, ww := range h.widgets {
 		ww.destroy()
 		delete(h.widgets, id)
@@ -380,6 +395,9 @@ func (h *winHost) ShowManager(focusWidgetID string, openAdd bool) {
 			h.mgrChromium.Focus()
 			if openAdd {
 				h.mgrChromium.Eval("window.__scriptedOpenAdd && window.__scriptedOpenAdd();")
+			} else if strings.HasPrefix(focusWidgetID, "script:") {
+				scriptTarget := strings.TrimPrefix(focusWidgetID, "script:")
+				h.mgrChromium.Eval(fmt.Sprintf("window.__scriptedFocusScript && window.__scriptedFocusScript(%q);", scriptTarget))
 			} else if focusWidgetID != "" {
 				h.mgrChromium.Eval(fmt.Sprintf("window.__scriptedFocusWidget && window.__scriptedFocusWidget(%q);", focusWidgetID))
 			}
@@ -432,6 +450,17 @@ func (h *winHost) RefreshWidget(id string) {
 	})
 }
 
+func (h *winHost) SendWidgetMessage(id, msg string) {
+	h.dispatchUI(func() {
+		if ww, ok := h.widgets[id]; ok {
+			if !h.shouldShowWidgetOnCurrentDesktop(ww.cfg) {
+				return
+			}
+			ww.sendWebMessage(msg)
+		}
+	})
+}
+
 func (h *winHost) FocusWidget(id string) {
 	h.dispatchUI(func() {
 		if ww, ok := h.widgets[id]; ok {
@@ -446,6 +475,9 @@ func (h *winHost) FocusWidget(id string) {
 func (h *winHost) onVirtualDesktopChanged(newDesktopID string) {
 	if newDesktopID == "" {
 		return
+	}
+	if h.peekActive.Load() {
+		h.setPeekUI(false)
 	}
 	h.curDesktopID = newDesktopID
 	for _, w := range h.ctrl.store.Widgets() {
@@ -536,6 +568,111 @@ func (h *winHost) OpenScriptFileDialog() ([]string, bool) {
 	return openScriptFilesDialog(h.mgrHwnd, h.ctrl.store.ScriptsDir())
 }
 
+func (h *winHost) SaveBackupFileDialog(defaultName string) (string, bool) {
+	return saveBackupFileDialog(h.mgrHwnd, defaultName)
+}
+
+func (h *winHost) OpenBackupFileDialog() (string, bool) {
+	return openBackupFileDialog(h.mgrHwnd)
+}
+
+func (h *winHost) TogglePeek() {
+	h.dispatchUI(func() {
+		h.setPeekUI(!h.peekActive.Load())
+	})
+}
+
+func (h *winHost) IsPeekActive() bool {
+	return h.peekActive.Load()
+}
+
+func (h *winHost) UpdatePeekHotkey(spec string) error {
+	done := make(chan error, 1)
+	h.dispatchUI(func() {
+		done <- h.applyPeekHotkeyUI(spec)
+	})
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(3 * time.Second):
+		return errors.New("timed out updating global hotkey")
+	}
+}
+
+func (h *winHost) unregisterPeekHotkeysUI() {
+	if h.msgHwnd == 0 {
+		return
+	}
+	if h.peekHotkeyReg {
+		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDPeek)
+		h.peekHotkeyReg = false
+	}
+	if h.peekEscReg {
+		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDPeekEsc)
+		h.peekEscReg = false
+	}
+}
+
+func (h *winHost) applyPeekHotkeyUI(spec string) error {
+	if h.msgHwnd == 0 {
+		return nil
+	}
+	if h.peekHotkeyReg {
+		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDPeek)
+		h.peekHotkeyReg = false
+	}
+	if strings.TrimSpace(spec) == "" {
+		return nil
+	}
+	mods, vk, norm, ok := parseHotkeySpec(spec)
+	if !ok {
+		return fmt.Errorf("invalid peek hotkey %q", spec)
+	}
+	r, _, err := procRegisterHotKey.Call(h.msgHwnd, hotkeyIDPeek, uintptr(mods|hkModNoRepeat), uintptr(vk))
+	if r == 0 {
+		return fmt.Errorf("unable to register global hotkey %s (may be in use by another app): %w", norm, err)
+	}
+	h.peekHotkeyReg = true
+	return nil
+}
+
+func (h *winHost) setPeekUI(active bool) {
+	if h.peekActive.Load() == active {
+		return
+	}
+	h.peekActive.Store(active)
+
+	if active {
+		if h.msgHwnd != 0 && !h.peekEscReg {
+			r, _, _ := procRegisterHotKey.Call(h.msgHwnd, hotkeyIDPeekEsc, uintptr(hkModNoRepeat), uintptr(vkEscape))
+			h.peekEscReg = r != 0
+		}
+		for _, ww := range h.widgets {
+			if ww.hwnd == 0 || !h.shouldShowWidgetOnCurrentDesktop(ww.cfg) {
+				continue
+			}
+			ww.peeked = true
+			_, _, _ = procSetWindowPos.Call(ww.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
+			ww.sendWebMessage("host:peek:on")
+		}
+	} else {
+		if h.msgHwnd != 0 && h.peekEscReg {
+			_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDPeekEsc)
+			h.peekEscReg = false
+		}
+		for _, ww := range h.widgets {
+			if ww.hwnd == 0 {
+				continue
+			}
+			ww.peeked = false
+			ww.applyVisualStyle()
+			ww.sendWebMessage("host:peek:off")
+		}
+	}
+
+	h.ctrl.broadcast(SSEEvent{Type: "state"})
+}
+
 func (h *winHost) OpenURL(rawURL string) error {
 	return openURLWindows(rawURL)
 }
@@ -608,26 +745,47 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			h.ShowManager("", false)
 			return 0
 
+		case wmHotKey:
+			switch wp {
+			case hotkeyIDPeek:
+				h.setPeekUI(!h.peekActive.Load())
+			case hotkeyIDPeekEsc:
+				if h.peekActive.Load() {
+					h.setPeekUI(false)
+				}
+			}
+			return 0
+
 		case wmTrayCallback:
 			switch lp {
 			case wmLButtonUp, wmLButtonDblClk:
 				h.ShowManager("", false)
 			case wmRButtonUp:
 				cfg := h.ctrl.store.GetSettings()
-				cmd := showTrayMenu(hwnd, cfg.AllWidgetsHidden, cfg.AllWidgetsLocked)
-				switch cmd {
-				case trayCmdOpen:
+				profiles := h.ctrl.store.Profiles()
+				cmd := showTrayMenu(hwnd, cfg.AllWidgetsHidden, cfg.AllWidgetsLocked, h.peekActive.Load(), cfg.PeekHotkey, profiles, cfg.ActiveProfile)
+				switch {
+				case cmd == trayCmdOpen:
 					h.ShowManager("", false)
-				case trayCmdAddWidget:
+				case cmd == trayCmdAddWidget:
 					h.ShowManager("", true)
-				case trayCmdRefreshAll:
+				case cmd == trayCmdPeek:
+					h.setPeekUI(!h.peekActive.Load())
+				case cmd == trayCmdRefreshAll:
 					go h.ctrl.RefreshAll()
-				case trayCmdToggleHide:
+				case cmd == trayCmdToggleHide:
 					go h.ctrl.ToggleAllWidgetsHidden()
-				case trayCmdToggleLock:
+				case cmd == trayCmdToggleLock:
 					go h.ctrl.ToggleAllWidgetsLocked()
-				case trayCmdExit:
+				case cmd == trayCmdExit:
 					h.Quit()
+				case cmd >= trayCmdProfileBase && int(cmd-trayCmdProfileBase) < len(profiles):
+					pid := profiles[cmd-trayCmdProfileBase].ID
+					go func() {
+						if err := h.ctrl.SwitchProfile(pid); err != nil {
+							h.ctrl.AppendLog("", "system", "error", fmt.Sprintf("switch profile failed: %v", err))
+						}
+					}()
 				}
 			}
 			return 0

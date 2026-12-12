@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,8 +45,12 @@ func NewAppController(store *Store) *AppController {
 		statuses: make(map[string]WidgetRuntimeStatus),
 		sseSubs:  make(map[chan SSEEvent]struct{}),
 	}
-	c.scheduler = NewRefreshScheduler(func(widgetID string) {
-		c.TriggerRefresh(widgetID)
+	c.scheduler = NewRefreshScheduler(func(key string) {
+		if wid, itemID, ok := strings.Cut(key, ":"); ok {
+			c.TriggerCardRefresh(wid, itemID)
+			return
+		}
+		c.TriggerRefresh(key)
 	})
 	return c
 }
@@ -126,6 +133,8 @@ func (c *AppController) Snapshot() AppSnapshot {
 		Logs:            logs,
 		SizeFormats:     SizeFormats,
 		VirtualDesktops: vDesktops,
+		Profiles:        c.store.Profiles(),
+		PeekActive:      c.host != nil && c.host.IsPeekActive(),
 		StorageDir:      c.store.Dir(),
 		ScriptsDir:      c.store.ScriptsDir(),
 		SystemDark:      sysDark,
@@ -253,17 +262,19 @@ func (c *AppController) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 		c.host.SyncWidget(saved)
 	}
 
-	// Schedule refresh and re-run if newly created or script/format/param changed.
+	// Schedule refresh and re-run if newly created or script/format/param/cards changed.
 	needsRefresh := isNew ||
 		!hadPrev ||
 		prev.ScriptName != saved.ScriptName ||
 		prev.SizeFormat != saved.SizeFormat ||
 		prev.WidgetParameter != saved.WidgetParameter ||
-		(!prev.Visible && saved.Visible)
+		(!prev.Visible && saved.Visible) ||
+		stackItemsChanged(prev.Stack, saved.Stack)
 
 	settings := c.store.GetSettings()
+	c.scheduler.RemovePrefix(saved.ID)
 	if !saved.Visible || settings.AllWidgetsHidden {
-		c.scheduler.Remove(saved.ID)
+		// already removed above
 	} else if needsRefresh {
 		c.TriggerRefresh(saved.ID)
 	} else {
@@ -274,9 +285,30 @@ func (c *AppController) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 	return saved, nil
 }
 
+func stackItemsChanged(a, b *StackConfig) bool {
+	if (a == nil) != (b == nil) {
+		return true
+	}
+	if a == nil {
+		return false
+	}
+	if len(a.Items) != len(b.Items) {
+		return true
+	}
+	for i := range a.Items {
+		if a.Items[i].ID != b.Items[i].ID ||
+			a.Items[i].ScriptName != b.Items[i].ScriptName ||
+			a.Items[i].WidgetParameter != b.Items[i].WidgetParameter ||
+			a.Items[i].Enabled != b.Items[i].Enabled {
+			return true
+		}
+	}
+	return false
+}
+
 // DeleteWidget destroys the native window and removes the widget from storage.
 func (c *AppController) DeleteWidget(id string) error {
-	c.scheduler.Remove(id)
+	c.scheduler.RemovePrefix(id)
 	if c.host != nil {
 		c.host.RemoveWidget(id)
 	}
@@ -415,8 +447,53 @@ func (c *AppController) RefreshAll() {
 	}
 }
 
+// TriggerCardRefresh asks a single card inside a Smart Stack to re-execute immediately.
+func (c *AppController) TriggerCardRefresh(widgetID, itemID string) {
+	w, ok := c.store.GetWidget(widgetID)
+	if !ok {
+		return
+	}
+	if !w.Visible || c.store.GetSettings().AllWidgetsHidden {
+		return
+	}
+	if itemID == "" || !w.IsStack() {
+		c.TriggerRefresh(widgetID)
+		return
+	}
+	if c.host != nil {
+		c.host.SendWidgetMessage(widgetID, "host:refreshCard:"+itemID)
+	}
+}
+
+// SetWidgetStackIndex persists the active card index reported by a Smart Stack window.
+func (c *AppController) SetWidgetStackIndex(widgetID string, idx int) {
+	if err := c.store.UpdateWidgetStackIndex(widgetID, idx); err == nil {
+		c.broadcast(SSEEvent{Type: "state", WidgetID: widgetID})
+	}
+}
+
+// ToggleWidgetStackPaused toggles automatic rotation pause for a Smart Stack widget.
+func (c *AppController) ToggleWidgetStackPaused(widgetID string) (WidgetConfig, error) {
+	w, ok := c.store.GetWidget(widgetID)
+	if !ok {
+		return WidgetConfig{}, fmt.Errorf("widget %q not found", widgetID)
+	}
+	if !w.IsStack() {
+		return w, nil
+	}
+	saved, err := c.store.UpdateWidgetStackPaused(widgetID, !w.Stack.Paused)
+	if err != nil {
+		return WidgetConfig{}, err
+	}
+	if c.host != nil {
+		c.host.SyncWidget(saved)
+	}
+	c.broadcast(SSEEvent{Type: "state", WidgetID: widgetID})
+	return saved, nil
+}
+
 // ReportWidgetResult records the outcome of a script execution reported by the widget WebView.
-func (c *AppController) ReportWidgetResult(id string, okRun bool, durationMs int64, errMsg string, refreshAfterISO string, scriptURL string) {
+func (c *AppController) ReportWidgetResult(id, itemID string, okRun bool, durationMs int64, errMsg string, refreshAfterISO string, scriptURL string, relevance *float64) {
 	now := time.Now()
 	var refreshAfter *time.Time
 	if refreshAfterISO != "" {
@@ -427,9 +504,18 @@ func (c *AppController) ReportWidgetResult(id string, okRun bool, durationMs int
 
 	w, exists := c.store.GetWidget(id)
 	var nextRefresh *time.Time
-	if exists {
-		cfg := c.store.GetSettings()
-		if !cfg.AllWidgetsHidden {
+	cfg := c.store.GetSettings()
+
+	if exists && !cfg.AllWidgetsHidden {
+		if w.IsStack() && itemID != "" {
+			for _, it := range w.Stack.Items {
+				if it.ID == itemID {
+					nextRefresh = ComputeNextCardRefresh(w, it, now, refreshAfter, cfg.DefaultRefreshSeconds)
+					c.scheduler.Schedule(id+":"+itemID, nextRefresh)
+					break
+				}
+			}
+		} else {
 			nextRefresh = ComputeNextRefresh(w, now, refreshAfter, cfg.DefaultRefreshSeconds)
 			c.scheduler.Schedule(id, nextRefresh)
 		}
@@ -441,16 +527,52 @@ func (c *AppController) ReportWidgetResult(id string, okRun bool, durationMs int
 	}
 
 	c.mu.Lock()
-	c.statuses[id] = WidgetRuntimeStatus{
-		WidgetID:       id,
-		State:          state,
-		LastRun:        &now,
-		NextRefresh:    nextRefresh,
-		RefreshAfter:   refreshAfter,
-		LastError:      errMsg,
-		LastDurationMs: durationMs,
-		ScriptURL:      scriptURL,
+	st := c.statuses[id]
+	st.WidgetID = id
+	st.LastRun = &now
+	st.LastDurationMs = durationMs
+	if !w.IsStack() || itemID == "" {
+		st.State = state
+		st.NextRefresh = nextRefresh
+		st.RefreshAfter = refreshAfter
+		st.LastError = errMsg
+		st.ScriptURL = scriptURL
+	} else {
+		if st.CardStatuses == nil {
+			st.CardStatuses = make(map[string]CardRuntimeStatus)
+		}
+		cs := st.CardStatuses[itemID]
+		cs.ItemID = itemID
+		cs.State = state
+		cs.LastRun = &now
+		cs.NextRefresh = nextRefresh
+		cs.LastError = errMsg
+		cs.LastDurationMs = durationMs
+		cs.ScriptURL = scriptURL
+		if relevance != nil {
+			cs.Relevance = *relevance
+		}
+		st.CardStatuses[itemID] = cs
+
+		// Aggregate widget status across cards
+		anyErr := ""
+		for _, cStat := range st.CardStatuses {
+			if cStat.State == "error" && cStat.LastError != "" {
+				anyErr = cStat.LastError
+				break
+			}
+		}
+		if anyErr != "" {
+			st.State = "error"
+			st.LastError = anyErr
+		} else {
+			st.State = "ok"
+			st.LastError = ""
+		}
+		st.ScriptURL = scriptURL
+		st.NextRefresh = nextRefresh
 	}
+	c.statuses[id] = st
 	c.mu.Unlock()
 
 	if !okRun && errMsg != "" {
@@ -461,8 +583,29 @@ func (c *AppController) ReportWidgetResult(id string, okRun bool, durationMs int
 
 func (c *AppController) rescheduleWidget(w WidgetConfig, refreshAfter *time.Time) {
 	cfg := c.store.GetSettings()
+	c.scheduler.RemovePrefix(w.ID)
 	if !w.Visible || cfg.AllWidgetsHidden {
-		c.scheduler.Remove(w.ID)
+		return
+	}
+	if w.IsStack() {
+		var earliest *time.Time
+		now := time.Now()
+		for _, it := range w.Stack.EnabledItems() {
+			next := ComputeNextCardRefresh(w, it, now, refreshAfter, cfg.DefaultRefreshSeconds)
+			if next != nil {
+				c.scheduler.Schedule(w.ID+":"+it.ID, next)
+				if earliest == nil || next.Before(*earliest) {
+					t := *next
+					earliest = &t
+				}
+			}
+		}
+		c.mu.Lock()
+		st := c.statuses[w.ID]
+		st.WidgetID = w.ID
+		st.NextRefresh = earliest
+		c.statuses[w.ID] = st
+		c.mu.Unlock()
 		return
 	}
 	next := ComputeNextRefresh(w, time.Now(), refreshAfter, cfg.DefaultRefreshSeconds)
@@ -475,18 +618,162 @@ func (c *AppController) rescheduleWidget(w WidgetConfig, refreshAfter *time.Time
 	c.mu.Unlock()
 }
 
-// HandleWidgetClick executes the configured click action for a desktop widget.
-func (c *AppController) HandleWidgetClick(id string, tappedElementURL string) {
+// ParsedWidgetAction describes a parsed scripted:// or scriptable:// URL action.
+type ParsedWidgetAction struct {
+	Scheme       string
+	ActionPath   string
+	TargetScript string
+	Query        url.Values
+	Raw          string
+}
+
+func isWidgetActionURL(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(low, "scripted://") || strings.HasPrefix(low, "scriptable://")
+}
+
+// parseWidgetActionURL parses both desktop-native scripted:// and iOS-compatible scriptable:// URLs.
+func parseWidgetActionURL(raw string) (ParsedWidgetAction, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if !isWidgetActionURL(trimmed) {
+		return ParsedWidgetAction{}, false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return ParsedWidgetAction{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	combined := strings.Trim(u.Host+u.Path, "/")
+	out := ParsedWidgetAction{
+		Scheme:     scheme,
+		ActionPath: strings.ToLower(combined),
+		Query:      u.Query(),
+		Raw:        trimmed,
+	}
+	if scheme == "scriptable" {
+		segs := strings.Split(combined, "/")
+		if len(segs) > 0 && segs[0] != "" {
+			out.ActionPath = strings.ToLower(segs[0])
+		}
+		if len(segs) > 1 {
+			out.TargetScript = strings.Join(segs[1:], "/")
+		}
+		if out.TargetScript == "" {
+			out.TargetScript = strings.TrimSpace(out.Query.Get("scriptName"))
+		}
+	}
+	return out, true
+}
+
+// HandleScriptedAction executes a scripted:// or scriptable:// URL command from inside a widget.
+func (c *AppController) HandleScriptedAction(widgetID, itemID, rawURL string) {
+	parsed, ok := parseWidgetActionURL(rawURL)
+	if !ok {
+		return
+	}
+	if parsed.Scheme == "scriptable" {
+		switch parsed.ActionPath {
+		case "run":
+			if c.host != nil {
+				c.host.SendWidgetMessage(widgetID, "host:action:"+parsed.Raw)
+			}
+			return
+		case "open", "add":
+			if c.host != nil {
+				c.host.ShowManager("script:"+parsed.TargetScript, false)
+			}
+			return
+		}
+	}
+
+	switch parsed.ActionPath {
+	case "refresh":
+		if itemID != "" {
+			c.TriggerCardRefresh(widgetID, itemID)
+		} else {
+			c.TriggerRefresh(widgetID)
+		}
+	case "refresh-all":
+		c.RefreshAll()
+	case "stack/next":
+		if c.host != nil {
+			c.host.SendWidgetMessage(widgetID, "host:stack:next")
+		}
+	case "stack/prev":
+		if c.host != nil {
+			c.host.SendWidgetMessage(widgetID, "host:stack:prev")
+		}
+	case "stack/goto":
+		idxStr := strings.TrimSpace(parsed.Query.Get("index"))
+		if idx, err := strconv.Atoi(idxStr); err == nil && c.host != nil {
+			c.host.SendWidgetMessage(widgetID, fmt.Sprintf("host:stack:goto:%d", idx))
+		}
+	case "stack/toggle-pause":
+		_, _ = c.ToggleWidgetStackPaused(widgetID)
+	case "run":
+		if c.host != nil {
+			c.host.SendWidgetMessage(widgetID, "host:action:"+parsed.Raw)
+		}
+	case "manager":
+		if c.host != nil {
+			c.host.ShowManager(widgetID, false)
+		}
+	case "peek/dismiss":
+		if c.host != nil && c.host.IsPeekActive() {
+			c.host.TogglePeek()
+		}
+	default:
+		if c.host != nil {
+			c.host.SendWidgetMessage(widgetID, "host:action:"+parsed.Raw)
+		}
+	}
+}
+
+// HandleWidgetClick executes the configured click action for a desktop widget or stack card.
+func (c *AppController) HandleWidgetClick(id, itemID, tappedElementURL string) {
+	if isWidgetActionURL(tappedElementURL) {
+		c.HandleScriptedAction(id, itemID, tappedElementURL)
+		return
+	}
+
 	w, ok := c.store.GetWidget(id)
 	if !ok {
 		return
 	}
+
 	act := w.ClickAction
+	scriptURL := ""
+	if w.IsStack() {
+		item := w.ActiveItem()
+		if itemID != "" {
+			for _, it := range w.Stack.Items {
+				if it.ID == itemID {
+					item = it
+					break
+				}
+			}
+		}
+		act = item.ClickAction
+		c.mu.Lock()
+		if st, exists := c.statuses[id]; exists && st.CardStatuses != nil {
+			scriptURL = st.CardStatuses[item.ID].ScriptURL
+		}
+		c.mu.Unlock()
+	} else {
+		c.mu.Lock()
+		scriptURL = c.statuses[id].ScriptURL
+		c.mu.Unlock()
+	}
+
 	switch act.Type {
 	case "none":
 		return
 	case "refresh":
-		c.TriggerRefresh(id)
+		if w.IsStack() && itemID != "" {
+			c.TriggerCardRefresh(id, itemID)
+		} else {
+			c.TriggerRefresh(id)
+		}
 	case "manager":
 		if c.host != nil {
 			c.host.ShowManager(id, false)
@@ -497,9 +784,7 @@ func (c *AppController) HandleWidgetClick(id string, tappedElementURL string) {
 			if tappedElementURL != "" {
 				target = tappedElementURL
 			} else {
-				c.mu.Lock()
-				target = c.statuses[id].ScriptURL
-				c.mu.Unlock()
+				target = scriptURL
 			}
 		}
 		if target == "" {
@@ -507,6 +792,10 @@ func (c *AppController) HandleWidgetClick(id string, tappedElementURL string) {
 		}
 		if target == "" && tappedElementURL != "" {
 			target = tappedElementURL
+		}
+		if isWidgetActionURL(target) {
+			c.HandleScriptedAction(id, itemID, target)
+			return
 		}
 		if target != "" && c.host != nil {
 			if err := c.host.OpenURL(target); err != nil {
@@ -555,6 +844,14 @@ func (c *AppController) SaveSettings(cfg Settings) (Settings, error) {
 				c.AppendLog("", "system", "error", fmt.Sprintf("auto-start update failed: %v", err))
 			}
 		}
+		saved := c.store.GetSettings()
+		if prev.PeekHotkey != saved.PeekHotkey {
+			if err := c.host.UpdatePeekHotkey(saved.PeekHotkey); err != nil {
+				c.AppendLog("", "system", "error", err.Error())
+				c.broadcast(SSEEvent{Type: "state"})
+				return saved, err
+			}
+		}
 		c.host.ApplyTheme(cfg.Theme)
 	}
 	if prev.AllWidgetsHidden != cfg.AllWidgetsHidden || prev.AllWidgetsLocked != cfg.AllWidgetsLocked {
@@ -562,6 +859,153 @@ func (c *AppController) SaveSettings(cfg Settings) (Settings, error) {
 	}
 	c.broadcast(SSEEvent{Type: "state"})
 	return c.store.GetSettings(), nil
+}
+
+// TogglePeek toggles the global Widget Peek overlay via the host.
+func (c *AppController) TogglePeek() bool {
+	if c.host == nil {
+		return false
+	}
+	c.host.TogglePeek()
+	return !c.host.IsPeekActive()
+}
+
+// SaveCurrentAsProfile saves the current widget layout as a named profile and activates it.
+func (c *AppController) SaveCurrentAsProfile(name string) (LayoutProfile, error) {
+	p, err := c.store.SaveProfile(name, c.store.Widgets())
+	if err != nil {
+		return LayoutProfile{}, err
+	}
+	cfg := c.store.GetSettings()
+	cfg.ActiveProfile = p.ID
+	_ = c.store.SaveSettings(cfg)
+	c.broadcast(SSEEvent{Type: "state"})
+	return p, nil
+}
+
+// SwitchProfile switches the active desktop widget layout to the specified profile.
+func (c *AppController) SwitchProfile(id string) error {
+	target, ok := c.store.GetProfile(id)
+	if !ok {
+		return fmt.Errorf("profile %q not found", id)
+	}
+
+	curSettings := c.store.GetSettings()
+	oldWidgets := c.store.Widgets()
+	if curSettings.ActiveProfile != "" && curSettings.ActiveProfile != target.ID {
+		if curProf, okCur := c.store.GetProfile(curSettings.ActiveProfile); okCur {
+			_, _ = c.store.SaveProfile(curProf.Name, oldWidgets)
+		}
+	}
+
+	newWidgets, err := c.store.ReplaceAllWidgets(target.Widgets)
+	if err != nil {
+		return err
+	}
+
+	curSettings.ActiveProfile = target.ID
+	_ = c.store.SaveSettings(curSettings)
+
+	c.reconcileWidgetsAfterBulkChange(oldWidgets, newWidgets)
+	c.AppendLog("", "system", "info", fmt.Sprintf("Switched desktop profile to %q (%d widget(s))", target.Name, len(newWidgets)))
+	c.broadcast(SSEEvent{Type: "state"})
+	return nil
+}
+
+// DeleteProfile deletes a saved layout profile.
+func (c *AppController) DeleteProfile(id string) error {
+	if err := c.store.DeleteProfile(id); err != nil {
+		return err
+	}
+	c.broadcast(SSEEvent{Type: "state"})
+	return nil
+}
+
+// ExportBackupToDialog prompts for a .zip path and writes a portable backup archive.
+func (c *AppController) ExportBackupToDialog(includeKeychain bool) (string, bool, error) {
+	if c.host == nil {
+		return "", false, fmt.Errorf("host unavailable")
+	}
+	defName := fmt.Sprintf("scripted-backup-%s.zip", time.Now().Format("2006-01-02"))
+	path, ok := c.host.SaveBackupFileDialog(defName)
+	if !ok || path == "" {
+		return "", true, nil
+	}
+	if err := ExportBackupZip(c.store, path, includeKeychain); err != nil {
+		return "", false, err
+	}
+	c.AppendLog("", "system", "info", fmt.Sprintf("Exported backup archive to %s", filepath.Base(path)))
+	return path, false, nil
+}
+
+// ImportBackupFromDialog prompts for a .zip backup and restores it.
+func (c *AppController) ImportBackupFromDialog() (BackupImportSummary, bool, error) {
+	var empty BackupImportSummary
+	if c.host == nil {
+		return empty, false, fmt.Errorf("host unavailable")
+	}
+	path, ok := c.host.OpenBackupFileDialog()
+	if !ok || path == "" {
+		return empty, true, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return empty, false, err
+	}
+	summary, err := c.ImportBackupBytes(data)
+	return summary, false, err
+}
+
+// ImportBackupBytes validates and restores a .zip backup archive, then reconciles live state.
+func (c *AppController) ImportBackupBytes(zipBytes []byte) (BackupImportSummary, error) {
+	oldWidgets := c.store.Widgets()
+	summary, err := ImportBackupZip(c.store, zipBytes)
+	if err != nil {
+		return summary, err
+	}
+	c.keychain.Reload()
+	newWidgets := c.store.Widgets()
+	c.reconcileWidgetsAfterBulkChange(oldWidgets, newWidgets)
+
+	cfg := c.store.GetSettings()
+	if c.host != nil {
+		c.host.ApplyTheme(cfg.Theme)
+		if hkErr := c.host.UpdatePeekHotkey(cfg.PeekHotkey); hkErr != nil {
+			c.AppendLog("", "system", "warn", hkErr.Error())
+		}
+	}
+	c.AppendLog("", "system", "info", fmt.Sprintf("Restored backup (%d scripts, %d widgets, %d profiles)", summary.Scripts, summary.Widgets, summary.Profiles))
+	c.broadcast(SSEEvent{Type: "state"})
+	return summary, nil
+}
+
+func (c *AppController) reconcileWidgetsAfterBulkChange(oldWidgets, newWidgets []WidgetConfig) {
+	newSet := make(map[string]struct{}, len(newWidgets))
+	for _, nw := range newWidgets {
+		newSet[nw.ID] = struct{}{}
+	}
+	for _, ow := range oldWidgets {
+		c.scheduler.RemovePrefix(ow.ID)
+		if _, keep := newSet[ow.ID]; !keep {
+			if c.host != nil {
+				c.host.RemoveWidget(ow.ID)
+			}
+			c.mu.Lock()
+			delete(c.statuses, ow.ID)
+			c.mu.Unlock()
+		}
+	}
+	cfg := c.store.GetSettings()
+	for _, nw := range newWidgets {
+		if c.host != nil {
+			c.host.SyncWidget(nw)
+		}
+		if nw.Visible && !cfg.AllWidgetsHidden {
+			c.TriggerRefresh(nw.ID)
+		} else {
+			c.scheduler.RemovePrefix(nw.ID)
+		}
+	}
 }
 
 func (c *AppController) syncAllWidgets() {
@@ -574,19 +1018,25 @@ func (c *AppController) syncAllWidgets() {
 		if w.Visible && !cfg.AllWidgetsHidden {
 			c.rescheduleWidget(w, nil)
 		} else {
-			c.scheduler.Remove(w.ID)
+			c.scheduler.RemovePrefix(w.ID)
 		}
 	}
 }
 
-// SaveScriptAndNotify saves a script and refreshes any widgets currently using it.
+// SaveScriptAndNotify saves a script and refreshes any widgets or stack cards currently using it.
 func (c *AppController) SaveScriptAndNotify(name, content string) (string, error) {
 	savedName, err := c.store.SaveScript(name, content)
 	if err != nil {
 		return "", err
 	}
 	for _, w := range c.store.Widgets() {
-		if strings.EqualFold(filepath.Base(w.ScriptName), savedName) {
+		if w.IsStack() {
+			for _, it := range w.Stack.EnabledItems() {
+				if strings.EqualFold(filepath.Base(it.ScriptName), savedName) {
+					c.TriggerCardRefresh(w.ID, it.ID)
+				}
+			}
+		} else if strings.EqualFold(filepath.Base(w.ScriptName), savedName) {
 			c.TriggerRefresh(w.ID)
 		}
 	}

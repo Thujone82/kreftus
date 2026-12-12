@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,10 +35,18 @@ func NewRefreshScheduler(onFire func(widgetID string)) *RefreshScheduler {
 // ComputeNextRefresh determines the next refresh time for a widget based on its config
 // and an optional refreshAfterDate returned by the script.
 func ComputeNextRefresh(w WidgetConfig, now time.Time, refreshAfter *time.Time, defaultSec int) *time.Time {
-	if !w.Visible || w.RefreshMode == "manual" {
+	return computeNextRefreshWithMode(w.Visible, w.RefreshMode, w.RefreshSeconds, now, refreshAfter, defaultSec)
+}
+
+// ComputeNextCardRefresh determines the next refresh time for an individual Smart Stack card.
+func ComputeNextCardRefresh(w WidgetConfig, item StackItem, now time.Time, refreshAfter *time.Time, defaultSec int) *time.Time {
+	return computeNextRefreshWithMode(w.Visible && item.Enabled, item.RefreshMode, item.RefreshSeconds, now, refreshAfter, defaultSec)
+}
+
+func computeNextRefreshWithMode(visible bool, mode string, fallbackSec int, now time.Time, refreshAfter *time.Time, defaultSec int) *time.Time {
+	if !visible || mode == "manual" {
 		return nil
 	}
-	fallbackSec := w.RefreshSeconds
 	if fallbackSec <= 0 {
 		fallbackSec = defaultSec
 	}
@@ -45,7 +54,7 @@ func ComputeNextRefresh(w WidgetConfig, now time.Time, refreshAfter *time.Time, 
 		fallbackSec = 600
 	}
 
-	if w.RefreshMode == "interval" {
+	if mode == "interval" {
 		d := time.Duration(fallbackSec) * time.Second
 		if d < minIntervalDelay {
 			d = minIntervalDelay
@@ -74,7 +83,7 @@ func ComputeNextRefresh(w WidgetConfig, now time.Time, refreshAfter *time.Time, 
 	return &t
 }
 
-// Schedule sets or clears the next refresh time for a widget.
+// Schedule sets or clears the next refresh time for a widget or card key.
 func (s *RefreshScheduler) Schedule(widgetID string, next *time.Time) {
 	s.mu.Lock()
 	if next == nil {
@@ -86,9 +95,26 @@ func (s *RefreshScheduler) Schedule(widgetID string, next *time.Time) {
 	s.wake()
 }
 
-// Remove cancels any pending refresh for a widget.
+// Remove cancels any pending refresh for a widget key.
 func (s *RefreshScheduler) Remove(widgetID string) {
 	s.Schedule(widgetID, nil)
+}
+
+// RemovePrefix cancels the widget's key as well as all card keys ("<id>:<itemId>").
+func (s *RefreshScheduler) RemovePrefix(prefix string) {
+	if prefix == "" {
+		return
+	}
+	s.mu.Lock()
+	delete(s.due, prefix)
+	sub := prefix + ":"
+	for k := range s.due {
+		if strings.HasPrefix(k, sub) {
+			delete(s.due, k)
+		}
+	}
+	s.mu.Unlock()
+	s.wake()
 }
 
 func (s *RefreshScheduler) wake() {

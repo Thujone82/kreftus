@@ -35,6 +35,7 @@
       </nav>
 
       <div class="top-actions">
+        <button class="btn btn-icon" id="btn-peek-widgets" title="Peek All Widgets (Ctrl+Alt+W)">⧉</button>
         <button class="btn btn-icon" id="btn-refresh-all" title="Refresh All Widgets">↻</button>
         <button class="btn btn-icon" id="btn-toggle-hide" title="Hide / Show All Widgets">👁</button>
         <button class="btn btn-icon" id="btn-toggle-lock" title="Lock / Unlock All Widgets">🔓</button>
@@ -100,11 +101,20 @@
                     <input type="text" id="f-name" placeholder="e.g. VPS Dashboard">
                   </label>
 
-                  <div class="field">
+                  <div class="field" id="single-script-field">
                     <span>Scriptable Script</span>
                     <div class="inline-row">
                       <select id="f-script"></select>
                       <button type="button" class="btn" id="btn-inline-import">Import .js</button>
+                      <button type="button" class="btn" id="btn-promote-stack" title="Convert into a multi-script Smart Stack widget">+ Stack</button>
+                    </div>
+                  </div>
+
+                  <div class="field hidden" id="stack-summary-field">
+                    <span>Widget Mode</span>
+                    <div class="inline-row">
+                      <span class="pill-metric" id="stack-mode-badge">Smart Stack (2 cards)</span>
+                      <button type="button" class="btn" id="btn-stack-flatten" title="Convert back to a single-script widget">Single Mode</button>
                     </div>
                   </div>
                 </div>
@@ -114,73 +124,241 @@
                   <div class="size-grid" id="f-size-grid"></div>
                 </div>
 
-                <div class="form-grid">
-                  <label class="field">
-                    <span>Click Action</span>
-                    <select id="f-click-type">
-                      <option value="refresh">Refresh Widget</option>
-                      <option value="url">Open URL in Browser</option>
-                      <option value="command">Run Command / App</option>
-                      <option value="manager">Open Scripted Manager</option>
-                      <option value="none">Do Nothing</option>
-                    </select>
-                  </label>
-
-                  <label class="field">
-                    <span>Widget Parameter <small class="muted">(args.widgetParameter)</small></span>
-                    <input type="text" id="f-param" placeholder="Optional string passed to script">
-                  </label>
-                </div>
-
-                <div class="click-extra hidden" id="click-url-box">
-                  <label class="field">
-                    <span>Target URL</span>
-                    <input type="url" id="f-click-url" placeholder="https://vps.kreft.us">
-                  </label>
-                  <label class="check-row">
-                    <input type="checkbox" id="f-prefer-script-url">
-                    <span>Prefer URL set inside script (<code>widget.url</code> or tapped element <code>.url</code>)</span>
-                  </label>
-                </div>
-
-                <div class="click-extra hidden" id="click-cmd-box">
+                <div id="single-card-fields">
                   <div class="form-grid">
                     <label class="field">
-                      <span>Command / Program</span>
-                      <input type="text" id="f-click-cmd" placeholder="e.g. wt  or  powershell.exe">
+                      <span>Click Action</span>
+                      <select id="f-click-type">
+                        <option value="refresh">Refresh Widget</option>
+                        <option value="url">Open URL in Browser</option>
+                        <option value="command">Run Command / App</option>
+                        <option value="manager">Open Scripted Manager</option>
+                        <option value="none">Do Nothing</option>
+                      </select>
                     </label>
+
                     <label class="field">
-                      <span>Arguments</span>
-                      <div class="inline-row">
-                        <input type="text" id="f-click-args" placeholder="e.g. ssh racknerd">
-                        <button type="button" class="btn" id="btn-test-cmd">Test</button>
-                      </div>
+                      <span>Widget Parameter <small class="muted">(args.widgetParameter)</small></span>
+                      <input type="text" id="f-param" placeholder="Optional string passed to script">
+                    </label>
+                  </div>
+
+                  <div class="click-extra hidden" id="click-url-box">
+                    <label class="field">
+                      <span>Target URL</span>
+                      <input type="url" id="f-click-url" placeholder="https://vps.kreft.us">
+                    </label>
+                    <label class="check-row">
+                      <input type="checkbox" id="f-prefer-script-url">
+                      <span>Prefer URL set inside script (<code>widget.url</code> or tapped element <code>.url</code>)</span>
+                    </label>
+                  </div>
+
+                  <div class="click-extra hidden" id="click-cmd-box">
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Command / Program</span>
+                        <input type="text" id="f-click-cmd" placeholder="e.g. wt  or  powershell.exe">
+                      </label>
+                      <label class="field">
+                        <span>Arguments</span>
+                        <div class="inline-row">
+                          <input type="text" id="f-click-args" placeholder="e.g. ssh racknerd">
+                          <button type="button" class="btn" id="btn-test-cmd">Test</button>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div class="form-grid">
+                    <label class="field">
+                      <span>Refresh Schedule</span>
+                      <select id="f-refresh-mode">
+                        <option value="auto">Auto (honor script refreshAfterDate)</option>
+                        <option value="interval">Fixed Interval</option>
+                        <option value="manual">Manual Only</option>
+                      </select>
+                    </label>
+
+                    <label class="field" id="refresh-sec-wrap">
+                      <span>Refresh / Fallback Interval</span>
+                      <select id="f-refresh-sec">
+                        <option value="30">Every 30 seconds</option>
+                        <option value="60">Every 1 minute</option>
+                        <option value="300">Every 5 minutes</option>
+                        <option value="600">Every 10 minutes</option>
+                        <option value="900">Every 15 minutes</option>
+                        <option value="1800">Every 30 minutes</option>
+                        <option value="3600">Every 1 hour</option>
+                      </select>
                     </label>
                   </div>
                 </div>
 
-                <div class="form-grid">
-                  <label class="field">
-                    <span>Refresh Schedule</span>
-                    <select id="f-refresh-mode">
-                      <option value="auto">Auto (honor script refreshAfterDate)</option>
-                      <option value="interval">Fixed Interval</option>
-                      <option value="manual">Manual Only</option>
-                    </select>
-                  </label>
+                <!-- Smart Stack Section (visible when widget has stack cards) -->
+                <div class="stack-section hidden" id="stack-editor-section">
+                  <div class="stack-section-hdr">
+                    <span class="section-label">SMART STACK CARDS</span>
+                    <div class="inline-row">
+                      <button type="button" class="btn-mini" id="btn-stack-import">Import .js</button>
+                      <button type="button" class="btn-mini btn-accent" id="btn-stack-add-card">+ Add Card</button>
+                    </div>
+                  </div>
 
-                  <label class="field" id="refresh-sec-wrap">
-                    <span>Refresh / Fallback Interval</span>
-                    <select id="f-refresh-sec">
-                      <option value="30">Every 30 seconds</option>
-                      <option value="60">Every 1 minute</option>
-                      <option value="300">Every 5 minutes</option>
-                      <option value="600">Every 10 minutes</option>
-                      <option value="900">Every 15 minutes</option>
-                      <option value="1800">Every 30 minutes</option>
-                      <option value="3600">Every 1 hour</option>
-                    </select>
-                  </label>
+                  <div class="stack-cards-list" id="stack-cards-list"></div>
+
+                  <div class="stack-card-editor hidden" id="stack-card-editor">
+                    <div class="stack-card-editor-title" id="sc-editor-title">Editing Card</div>
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Card Label</span>
+                        <input type="text" id="sc-label" placeholder="e.g. Morning Weather">
+                      </label>
+                      <label class="field">
+                        <span>Scriptable Script</span>
+                        <select id="sc-script"></select>
+                      </label>
+                    </div>
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Widget Parameter <small class="muted">(args.widgetParameter)</small></span>
+                        <input type="text" id="sc-param" placeholder="Optional per-card input">
+                      </label>
+                      <div class="form-grid">
+                        <label class="field">
+                          <span>Smart Window Start</span>
+                          <input type="text" id="sc-win-start" placeholder="07:00 (optional)">
+                        </label>
+                        <label class="field">
+                          <span>Window End</span>
+                          <input type="text" id="sc-win-end" placeholder="11:00 (optional)">
+                        </label>
+                      </div>
+                    </div>
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Card Click Action</span>
+                        <select id="sc-click-type">
+                          <option value="refresh">Refresh Card</option>
+                          <option value="url">Open URL in Browser</option>
+                          <option value="command">Run Command / App</option>
+                          <option value="manager">Open Scripted Manager</option>
+                          <option value="none">Do Nothing</option>
+                        </select>
+                      </label>
+                      <div class="form-grid">
+                        <label class="field">
+                          <span>Refresh Mode</span>
+                          <select id="sc-refresh-mode">
+                            <option value="auto">Auto</option>
+                            <option value="interval">Interval</option>
+                            <option value="manual">Manual</option>
+                          </select>
+                        </label>
+                        <label class="field" id="sc-refresh-sec-wrap">
+                          <span>Interval</span>
+                          <select id="sc-refresh-sec">
+                            <option value="30">30s</option>
+                            <option value="60">1m</option>
+                            <option value="300">5m</option>
+                            <option value="600">10m</option>
+                            <option value="900">15m</option>
+                            <option value="1800">30m</option>
+                            <option value="3600">1h</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="click-extra hidden" id="sc-click-url-box">
+                      <label class="field">
+                        <span>Target URL</span>
+                        <input type="url" id="sc-click-url" placeholder="https://kreft.us">
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="sc-prefer-script-url">
+                        <span>Prefer URL set inside script (<code>widget.url</code>, element <code>.url</code>, or <code>scripted://</code> action)</span>
+                      </label>
+                    </div>
+                    <div class="click-extra hidden" id="sc-click-cmd-box">
+                      <div class="form-grid">
+                        <label class="field">
+                          <span>Command / Program</span>
+                          <input type="text" id="sc-click-cmd" placeholder="e.g. wt">
+                        </label>
+                        <label class="field">
+                          <span>Arguments</span>
+                          <input type="text" id="sc-click-args" placeholder="Optional arguments">
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="stack-behavior-box">
+                    <div class="section-label">STACK BEHAVIOR &amp; ROTATION</div>
+                    <div class="form-grid">
+                      <label class="field">
+                        <span>Swipe Axis</span>
+                        <select id="st-direction">
+                          <option value="vertical">Vertical (Drag Up / Down)</option>
+                          <option value="horizontal">Horizontal (Drag Left / Right)</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Rotation Mode</span>
+                        <select id="st-rotation">
+                          <option value="manual">Manual Only</option>
+                          <option value="interval">Auto Interval</option>
+                          <option value="smart">Smart (Time Windows &amp; Script Relevance)</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="form-grid-3">
+                      <label class="field">
+                        <span>Rotate Cadence (sec)</span>
+                        <select id="st-rotate-sec">
+                          <option value="10">10s</option>
+                          <option value="15">15s</option>
+                          <option value="30">30s</option>
+                          <option value="60">60s</option>
+                          <option value="120">2m</option>
+                          <option value="300">5m</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Manual Swipe Pause (sec)</span>
+                        <select id="st-cooldown">
+                          <option value="0">0s (Resume immediately)</option>
+                          <option value="30">30s</option>
+                          <option value="60">60s</option>
+                          <option value="120">2m</option>
+                          <option value="300">5m</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>Page Dots</span>
+                        <select id="st-indicator">
+                          <option value="auto">Auto-hide (like iOS)</option>
+                          <option value="always">Always visible</option>
+                          <option value="never">Hidden</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="check-group">
+                      <label class="check-row">
+                        <input type="checkbox" id="st-pause-hover" checked>
+                        <span>Pause auto-rotation while hovering over widget</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="st-wrap" checked>
+                        <span>Wrap around from last card back to first</span>
+                      </label>
+                      <label class="check-row">
+                        <input type="checkbox" id="st-wheel" checked>
+                        <span>Allow mouse wheel / trackpad scroll to cycle cards</span>
+                      </label>
+                    </div>
+                    <div class="stack-hint">Gesture tip: Unlocked widgets drag to move the window. Check <strong>Lock position &amp; size</strong> below to swipe directly with left-drag (mouse wheel and page dots always work).</div>
+                  </div>
                 </div>
 
                 <div class="divider"></div>
@@ -329,7 +507,7 @@
             <div class="version-grid">
               <div class="version-cell">
                 <span class="version-lbl">Installed Version</span>
-                <strong class="version-val" id="upd-current-ver">v1.1.2</strong>
+                <strong class="version-val" id="upd-current-ver">v1.2.0</strong>
               </div>
               <div class="version-cell">
                 <span class="version-lbl">Build Info</span>
@@ -343,13 +521,14 @@
             <div class="update-detail hidden" id="upd-detail"></div>
             <div class="inline-row">
               <button type="button" class="btn btn-primary" id="btn-check-update">Check for Updates</button>
-              <button type="button" class="btn hidden" id="btn-download-update">Download Update</button>
+              <button type="button" class="btn btn-primary hidden" id="btn-install-update">Install &amp; Restart</button>
+              <button type="button" class="btn hidden" id="btn-download-update">Manual Download</button>
               <button type="button" class="btn btn-ghost" id="btn-open-project">Project Page</button>
             </div>
           </div>
 
           <div class="settings-card">
-            <h3>Appearance &amp; Startup</h3>
+            <h3>Appearance, Snapping &amp; Widget Peek</h3>
             <div class="form-grid">
               <label class="field">
                 <span>Manager Theme</span>
@@ -368,7 +547,32 @@
                 </select>
               </label>
             </div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Global Widget Peek Hotkey</span>
+                <div class="inline-row">
+                  <select id="set-peek-preset">
+                    <option value="Ctrl+Alt+W">Ctrl+Alt+W</option>
+                    <option value="Ctrl+Shift+W">Ctrl+Shift+W</option>
+                    <option value="Alt+Space">Alt+Space</option>
+                    <option value="Win+Alt+W">Win+Alt+W</option>
+                    <option value="">Disabled</option>
+                    <option value="__custom__">Custom...</option>
+                  </select>
+                  <input type="text" id="set-peek-hotkey" placeholder="Ctrl+Alt+W">
+                  <button type="button" class="btn" id="btn-test-peek">Test Peek</button>
+                </div>
+              </label>
+              <div class="field">
+                <span>Widget Peek Behavior</span>
+                <div class="pill-metric">Press hotkey (or Esc) to toggle widgets above windows</div>
+              </div>
+            </div>
             <div class="check-group">
+              <label class="check-row">
+                <input type="checkbox" id="set-magnetic-snap">
+                <span>Magnetic alignment snap to sibling widgets &amp; monitor margins (hold Shift to bypass)</span>
+              </label>
               <label class="check-row">
                 <input type="checkbox" id="set-autostart">
                 <span>Start Scripted automatically when Windows starts</span>
@@ -381,12 +585,28 @@
           </div>
 
           <div class="settings-card">
-            <h3>Storage &amp; Portability</h3>
-            <p class="muted">Scripted stores widgets, settings, imported scripts, and sandboxed <code>FileManager</code> caches together in your data folder.</p>
+            <h3>Desktop Layout Profiles</h3>
+            <p class="muted">Save named arrangements of widgets and Smart Stacks, and switch between them anytime from Settings or the System Tray.</p>
+            <div class="inline-row">
+              <input type="text" id="profile-new-name" placeholder="New profile name (e.g. Work, Gaming, Minimal)">
+              <button type="button" class="btn btn-primary" id="btn-save-profile">Save Current Layout</button>
+            </div>
+            <div class="profile-list" id="profile-list"></div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Storage, Backup &amp; Portability</h3>
+            <p class="muted">Scripted stores widgets, settings, profiles, imported scripts, and sandboxed <code>FileManager</code> caches together in your data folder.</p>
             <div class="storage-path" id="set-storage-dir"></div>
-            <div class="inline-row" style="margin-top: 12px;">
+            <label class="check-row" style="margin-top: 10px;">
+              <input type="checkbox" id="chk-backup-keychain">
+              <span>Include encrypted Keychain secrets in exported backup (leave unchecked when sharing backups)</span>
+            </label>
+            <div class="inline-row" style="margin-top: 10px;">
               <button class="btn" id="btn-open-data">Open Data Folder</button>
               <button class="btn" id="btn-open-scripts">Open Scripts Folder</button>
+              <button class="btn" id="btn-export-backup">Export Backup (.zip)</button>
+              <button class="btn" id="btn-import-backup">Import Backup (.zip)</button>
             </div>
           </div>
 

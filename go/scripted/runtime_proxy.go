@@ -358,13 +358,18 @@ func NewKeychainStore(path string) *KeychainStore {
 		path: path,
 		data: make(map[string]string),
 	}
-	if b, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(b, &ks.data)
-	}
-	if ks.data == nil {
-		ks.data = make(map[string]string)
-	}
+	ks.Reload()
 	return ks
+}
+
+func (k *KeychainStore) Reload() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	fresh := make(map[string]string)
+	if b, err := os.ReadFile(k.path); err == nil {
+		_ = json.Unmarshal(b, &fresh)
+	}
+	k.data = fresh
 }
 
 func (k *KeychainStore) Contains(key string) bool {

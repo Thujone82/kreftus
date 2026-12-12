@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"runtime"
 	"strconv"
@@ -29,6 +32,8 @@ type UpdateCheckResult struct {
 	LatestCommit  string `json:"latestCommit,omitempty"`
 	LatestDate    string `json:"latestDate,omitempty"`
 	LatestMessage string `json:"latestMessage,omitempty"`
+	LatestSHA256  string `json:"latestSha256,omitempty"`
+	CanSelfUpdate bool   `json:"canSelfUpdate"`
 	DownloadURL   string `json:"downloadUrl,omitempty"`
 	ProjectURL    string `json:"projectUrl,omitempty"`
 	CheckedAt     string `json:"checkedAt"`
@@ -36,9 +41,10 @@ type UpdateCheckResult struct {
 }
 
 type versionManifest struct {
-	Version   string `json:"version"`
-	BuildTime string `json:"buildTime"`
-	Commit    string `json:"commit"`
+	Version   string            `json:"version"`
+	BuildTime string            `json:"buildTime"`
+	Commit    string            `json:"commit"`
+	SHA256    map[string]string `json:"sha256,omitempty"`
 }
 
 type githubCommitItem struct {
@@ -237,6 +243,9 @@ func checkForUpdatesWithURLs(manifestURL, commitsURL string) UpdateCheckResult {
 			res.LatestVer = strings.TrimSpace(m.Version)
 			res.LatestDate = strings.TrimSpace(m.BuildTime)
 			res.LatestCommit = strings.TrimSpace(m.Commit)
+			if len(m.SHA256) > 0 {
+				res.LatestSHA256 = strings.ToLower(strings.TrimSpace(m.SHA256[runtime.GOARCH]))
+			}
 		}
 	}
 
@@ -271,5 +280,19 @@ func checkForUpdatesWithURLs(manifestURL, commitsURL string) UpdateCheckResult {
 	}
 
 	res.Status = evaluateUpdateStatus(appVersion, buildCommit, res.LatestVer, res.LatestCommit)
+	res.CanSelfUpdate = runtime.GOOS == "windows" && res.Status == "update_available" && res.DownloadURL != ""
 	return res
+}
+
+func verifyReaderSHA256(r io.Reader, expectedHex string) (actualHex string, ok bool, err error) {
+	h := sha256.New()
+	if _, err = io.Copy(h, r); err != nil {
+		return "", false, err
+	}
+	actualHex = hex.EncodeToString(h.Sum(nil))
+	exp := strings.ToLower(strings.TrimSpace(expectedHex))
+	if exp == "" {
+		return actualHex, false, nil
+	}
+	return actualHex, actualHex == exp, nil
 }

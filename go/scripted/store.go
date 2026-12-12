@@ -13,11 +13,12 @@ import (
 	"time"
 )
 
-// Store manages portable JSON persistence for widgets, settings, scripts, and sandboxed FileManager files.
+// Store manages portable JSON persistence for widgets, settings, profiles, scripts, and sandboxed FileManager files.
 type Store struct {
 	mu       sync.Mutex
 	dir      string
 	widgets  []WidgetConfig
+	profiles []LayoutProfile
 	settings Settings
 }
 
@@ -87,6 +88,10 @@ func (s *Store) KeychainPath() string  { return filepath.Join(s.dir, "keychain.j
 func (s *Store) loadAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.widgets = nil
+	s.profiles = nil
+	s.settings = DefaultSettings()
+
 	_ = readJSONWithBackup(s.widgetsPath(), &s.widgets)
 	for i := range s.widgets {
 		s.widgets[i] = NormalizeWidget(s.widgets[i])
@@ -94,9 +99,19 @@ func (s *Store) loadAll() {
 	_ = readJSONWithBackup(s.settingsPath(), &s.settings)
 	if s.settings.Theme == "" {
 		s.settings = DefaultSettings()
+	} else if !s.settings.PeekHotkeySet {
+		s.settings.PeekHotkey = "Ctrl+Alt+W"
+		s.settings.MagneticSnap = true
+		s.settings.PeekHotkeySet = true
 	}
 	if s.settings.DefaultRefreshSeconds <= 0 {
 		s.settings.DefaultRefreshSeconds = 600
+	}
+	_ = readJSONWithBackup(s.profilesPath(), &s.profiles)
+	for i := range s.profiles {
+		for j := range s.profiles[i].Widgets {
+			s.profiles[i].Widgets[j] = NormalizeWidget(s.profiles[i].Widgets[j])
+		}
 	}
 }
 
@@ -811,22 +826,37 @@ func writeJSONAtomic(path string, v interface{}) error {
 	return nil
 }
 
-// Widgets returns a copy of all saved widgets.
+func deepCopyWidget(w WidgetConfig) WidgetConfig {
+	if w.Stack != nil {
+		sc := *w.Stack
+		if sc.Items != nil {
+			items := make([]StackItem, len(sc.Items))
+			copy(items, sc.Items)
+			sc.Items = items
+		}
+		w.Stack = &sc
+	}
+	return w
+}
+
+// Widgets returns a deep copy of all saved widgets.
 func (s *Store) Widgets() []WidgetConfig {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]WidgetConfig, len(s.widgets))
-	copy(out, s.widgets)
+	for i, w := range s.widgets {
+		out[i] = deepCopyWidget(w)
+	}
 	return out
 }
 
-// GetWidget returns a widget by ID.
+// GetWidget returns a deep copy of a widget by ID.
 func (s *Store) GetWidget(id string) (WidgetConfig, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, w := range s.widgets {
 		if w.ID == id {
-			return w, true
+			return deepCopyWidget(w), true
 		}
 	}
 	return WidgetConfig{}, false
@@ -836,6 +866,7 @@ func (s *Store) GetWidget(id string) (WidgetConfig, bool) {
 func (s *Store) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	w = deepCopyWidget(w)
 	now := time.Now()
 	if w.ID == "" {
 		w.ID = newID()
@@ -844,7 +875,11 @@ func (s *Store) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 		w.LockAspectRatio = true
 	}
 	if strings.TrimSpace(w.Name) == "" {
-		base := strings.TrimSuffix(filepath.Base(w.ScriptName), filepath.Ext(w.ScriptName))
+		refScript := w.ScriptName
+		if refScript == "" && w.Stack != nil && len(w.Stack.Items) > 0 {
+			refScript = w.Stack.Items[0].ScriptName
+		}
+		base := strings.TrimSuffix(filepath.Base(refScript), filepath.Ext(refScript))
 		if base == "" || base == "." {
 			base = "Widget"
 		}
@@ -867,7 +902,7 @@ func (s *Store) UpsertWidget(w WidgetConfig) (WidgetConfig, error) {
 	if !replaced {
 		s.widgets = append(s.widgets, w)
 	}
-	return w, writeJSONAtomic(s.widgetsPath(), s.widgets)
+	return deepCopyWidget(w), writeJSONAtomic(s.widgetsPath(), s.widgets)
 }
 
 // UpdateWidgetGeometry updates a widget's position and/or dimensions without clobbering other fields.
@@ -912,6 +947,52 @@ func (s *Store) UpdateWidgetDesktopID(id, desktopID string) error {
 	return nil
 }
 
+// UpdateWidgetStackIndex persists the active card index for a Smart Stack widget.
+func (s *Store) UpdateWidgetStackIndex(id string, activeIndex int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.widgets {
+		if s.widgets[i].ID == id {
+			if !s.widgets[i].IsStack() {
+				return nil
+			}
+			enabledCount := len(s.widgets[i].Stack.EnabledItems())
+			if enabledCount <= 0 {
+				activeIndex = 0
+			} else {
+				if activeIndex < 0 {
+					activeIndex = 0
+				} else if activeIndex >= enabledCount {
+					activeIndex = enabledCount - 1
+				}
+			}
+			if s.widgets[i].Stack.ActiveIndex == activeIndex {
+				return nil
+			}
+			s.widgets[i].Stack.ActiveIndex = activeIndex
+			return writeJSONAtomic(s.widgetsPath(), s.widgets)
+		}
+	}
+	return nil
+}
+
+// UpdateWidgetStackPaused toggles or sets the paused state for a Smart Stack widget.
+func (s *Store) UpdateWidgetStackPaused(id string, paused bool) (WidgetConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.widgets {
+		if s.widgets[i].ID == id {
+			if !s.widgets[i].IsStack() {
+				return deepCopyWidget(s.widgets[i]), nil
+			}
+			s.widgets[i].Stack.Paused = paused
+			s.widgets[i].Modified = time.Now()
+			return deepCopyWidget(s.widgets[i]), writeJSONAtomic(s.widgetsPath(), s.widgets)
+		}
+	}
+	return WidgetConfig{}, fmt.Errorf("widget %q not found", id)
+}
+
 // DeleteWidget removes a widget by ID.
 func (s *Store) DeleteWidget(id string) error {
 	s.mu.Lock()
@@ -942,6 +1023,12 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	}
 	if cfg.DefaultRefreshSeconds <= 0 {
 		cfg.DefaultRefreshSeconds = 600
+	}
+	cfg.PeekHotkeySet = true
+	if _, _, norm, ok := parseHotkeySpec(cfg.PeekHotkey); ok {
+		cfg.PeekHotkey = norm
+	} else {
+		cfg.PeekHotkey = ""
 	}
 	s.settings = cfg
 	return writeJSONAtomic(s.settingsPath(), s.settings)

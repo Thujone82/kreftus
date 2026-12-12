@@ -48,31 +48,129 @@ type ClickAction struct {
 	Args            string `json:"args"`            // optional arguments when Type == "command"
 }
 
-// WidgetConfig holds persistent configuration and window geometry for a desktop widget.
-type WidgetConfig struct {
+// StackItem defines a single script card inside a Smart Stack widget.
+type StackItem struct {
 	ID              string      `json:"id"`
-	Name            string      `json:"name"`
+	Label           string      `json:"label"`
 	ScriptName      string      `json:"scriptName"`
-	SizeFormat      string      `json:"sizeFormat"`
-	WidgetParameter string      `json:"widgetParameter"` // exposed as args.widgetParameter
+	WidgetParameter string      `json:"widgetParameter"`
 	ClickAction     ClickAction `json:"clickAction"`
 	RefreshMode     string      `json:"refreshMode"`    // "auto" | "interval" | "manual"
 	RefreshSeconds  int         `json:"refreshSeconds"` // fallback or interval seconds
-	X               int         `json:"x"`
-	Y               int         `json:"y"`
-	HasPosition     bool        `json:"hasPosition"`
-	Width           int         `json:"width"`
-	Height          int         `json:"height"`
-	LockAspectRatio bool        `json:"lockAspectRatio"`
-	Locked          bool        `json:"locked"`
-	Visible         bool        `json:"visible"`
-	ZOrder          string      `json:"zOrder"`      // "desktop" | "normal" | "topmost"
-	DesktopID       string      `json:"desktopId"`   // Windows Virtual Desktop GUID (empty = active)
-	AllDesktops     bool        `json:"allDesktops"` // pin widget across all Virtual Desktops (default false)
-	Opacity         float64     `json:"opacity"`     // 0.30..1.00
-	CornerStyle     string      `json:"cornerStyle"` // "auto" | "compact" | "square"
-	Created         time.Time   `json:"created"`
-	Modified        time.Time   `json:"modified"`
+	Enabled         bool        `json:"enabled"`
+	ScheduleStart   string      `json:"scheduleStart,omitempty"` // optional "HH:MM"
+	ScheduleEnd     string      `json:"scheduleEnd,omitempty"`   // optional "HH:MM"
+}
+
+// StackConfig configures Smart Stack cards, rotation, and swipe behavior.
+type StackConfig struct {
+	Items                   []StackItem `json:"items"`
+	ActiveIndex             int         `json:"activeIndex"`
+	Direction               string      `json:"direction"`               // "vertical" | "horizontal"
+	RotationMode            string      `json:"rotationMode"`            // "manual" | "interval" | "smart"
+	RotateSeconds           int         `json:"rotateSeconds"`           // >= 5
+	PauseOnHover            bool        `json:"pauseOnHover"`
+	PauseAfterManualSeconds int         `json:"pauseAfterManualSeconds"` // >= 0
+	WrapAround              bool        `json:"wrapAround"`
+	IndicatorStyle          string      `json:"indicatorStyle"` // "auto" | "always" | "never"
+	WheelScroll             bool        `json:"wheelScroll"`
+	Paused                  bool        `json:"paused"`
+}
+
+// DefaultStackConfig returns sensible defaults for a newly promoted Smart Stack.
+func DefaultStackConfig() StackConfig {
+	return StackConfig{
+		Direction:               "vertical",
+		RotationMode:            "manual",
+		RotateSeconds:           30,
+		PauseOnHover:            true,
+		PauseAfterManualSeconds: 60,
+		WrapAround:              true,
+		IndicatorStyle:          "auto",
+		WheelScroll:             true,
+	}
+}
+
+// WidgetConfig holds persistent configuration and window geometry for a desktop widget.
+type WidgetConfig struct {
+	ID              string       `json:"id"`
+	Name            string       `json:"name"`
+	ScriptName      string       `json:"scriptName"`
+	SizeFormat      string       `json:"sizeFormat"`
+	WidgetParameter string       `json:"widgetParameter"` // exposed as args.widgetParameter
+	ClickAction     ClickAction  `json:"clickAction"`
+	RefreshMode     string       `json:"refreshMode"`    // "auto" | "interval" | "manual"
+	RefreshSeconds  int          `json:"refreshSeconds"` // fallback or interval seconds
+	X               int          `json:"x"`
+	Y               int          `json:"y"`
+	HasPosition     bool         `json:"hasPosition"`
+	Width           int          `json:"width"`
+	Height          int          `json:"height"`
+	LockAspectRatio bool         `json:"lockAspectRatio"`
+	Locked          bool         `json:"locked"`
+	Visible         bool         `json:"visible"`
+	ZOrder          string       `json:"zOrder"`      // "desktop" | "normal" | "topmost"
+	DesktopID       string       `json:"desktopId"`   // Windows Virtual Desktop GUID (empty = active)
+	AllDesktops     bool         `json:"allDesktops"` // pin widget across all Virtual Desktops (default false)
+	Opacity         float64      `json:"opacity"`     // 0.30..1.00
+	CornerStyle     string       `json:"cornerStyle"` // "auto" | "compact" | "square"
+	Stack           *StackConfig `json:"stack,omitempty"`
+	Created         time.Time    `json:"created"`
+	Modified        time.Time    `json:"modified"`
+}
+
+// IsStack reports whether the widget is configured as a multi-card Smart Stack.
+func (w WidgetConfig) IsStack() bool {
+	return w.Stack != nil && len(w.Stack.Items) > 0
+}
+
+// EffectiveItems returns the stack's cards, or a synthesized single card for normal widgets.
+func (w WidgetConfig) EffectiveItems() []StackItem {
+	if w.IsStack() {
+		out := make([]StackItem, len(w.Stack.Items))
+		copy(out, w.Stack.Items)
+		return out
+	}
+	return []StackItem{{
+		ID:              "primary",
+		Label:           w.Name,
+		ScriptName:      w.ScriptName,
+		WidgetParameter: w.WidgetParameter,
+		ClickAction:     w.ClickAction,
+		RefreshMode:     w.RefreshMode,
+		RefreshSeconds:  w.RefreshSeconds,
+		Enabled:         true,
+	}}
+}
+
+// EnabledItems returns only enabled StackItems inside s.
+func (s *StackConfig) EnabledItems() []StackItem {
+	if s == nil {
+		return nil
+	}
+	out := make([]StackItem, 0, len(s.Items))
+	for _, it := range s.Items {
+		if it.Enabled {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// ActiveItem returns the currently active enabled StackItem (falling back cleanly to item 0 or primary).
+func (w WidgetConfig) ActiveItem() StackItem {
+	if !w.IsStack() {
+		return w.EffectiveItems()[0]
+	}
+	enabled := w.Stack.EnabledItems()
+	if len(enabled) > 0 {
+		idx := w.Stack.ActiveIndex
+		if idx < 0 || idx >= len(enabled) {
+			idx = 0
+		}
+		return enabled[idx]
+	}
+	return w.Stack.Items[0]
 }
 
 // NormalizeWidget ensures a WidgetConfig has valid defaults and bounds.
@@ -106,6 +204,61 @@ func NormalizeWidget(w WidgetConfig) WidgetConfig {
 	}
 	if w.CornerStyle != "auto" && w.CornerStyle != "compact" && w.CornerStyle != "square" {
 		w.CornerStyle = "auto"
+	}
+	if w.Stack != nil {
+		if len(w.Stack.Items) == 0 {
+			w.Stack = nil
+		} else {
+			sc := *w.Stack
+			items := make([]StackItem, len(sc.Items))
+			for i, it := range sc.Items {
+				if it.ID == "" {
+					it.ID = newID()
+				}
+				if it.ClickAction.Type == "" {
+					it.ClickAction.Type = "refresh"
+				}
+				if it.RefreshMode != "auto" && it.RefreshMode != "interval" && it.RefreshMode != "manual" {
+					it.RefreshMode = "auto"
+				}
+				if it.RefreshSeconds <= 0 {
+					it.RefreshSeconds = 600
+				}
+				items[i] = it
+			}
+			sc.Items = items
+			if sc.Direction != "vertical" && sc.Direction != "horizontal" {
+				sc.Direction = "vertical"
+			}
+			if sc.RotationMode != "manual" && sc.RotationMode != "interval" && sc.RotationMode != "smart" {
+				sc.RotationMode = "manual"
+			}
+			if sc.RotateSeconds < 5 {
+				if sc.RotateSeconds <= 0 {
+					sc.RotateSeconds = 30
+				} else {
+					sc.RotateSeconds = 5
+				}
+			}
+			if sc.PauseAfterManualSeconds < 0 {
+				sc.PauseAfterManualSeconds = 60
+			}
+			if sc.IndicatorStyle != "auto" && sc.IndicatorStyle != "always" && sc.IndicatorStyle != "never" {
+				sc.IndicatorStyle = "auto"
+			}
+			enabledCount := len(sc.EnabledItems())
+			if enabledCount == 0 {
+				sc.ActiveIndex = 0
+			} else if sc.ActiveIndex < 0 {
+				sc.ActiveIndex = 0
+			} else if sc.ActiveIndex >= enabledCount {
+				sc.ActiveIndex = enabledCount - 1
+			}
+			w.Stack = &sc
+			if w.ScriptName == "" {
+				w.ScriptName = sc.Items[0].ScriptName
+			}
+		}
 	}
 	return w
 }
@@ -141,16 +294,29 @@ func (w WidgetConfig) EffectiveIsPad() bool {
 	return LookupSizeFormat(w.SizeFormat).DefaultPad
 }
 
-// WidgetRuntimeStatus tracks live execution state for a widget.
-type WidgetRuntimeStatus struct {
-	WidgetID       string     `json:"widgetId"`
+// CardRuntimeStatus tracks live execution state for an individual card in a Smart Stack.
+type CardRuntimeStatus struct {
+	ItemID         string     `json:"itemId"`
 	State          string     `json:"state"` // "idle" | "loading" | "ok" | "error"
 	LastRun        *time.Time `json:"lastRun,omitempty"`
 	NextRefresh    *time.Time `json:"nextRefresh,omitempty"`
-	RefreshAfter   *time.Time `json:"refreshAfter,omitempty"`
 	LastError      string     `json:"lastError,omitempty"`
 	LastDurationMs int64      `json:"lastDurationMs"`
 	ScriptURL      string     `json:"scriptUrl,omitempty"`
+	Relevance      float64    `json:"relevance,omitempty"`
+}
+
+// WidgetRuntimeStatus tracks live execution state for a widget.
+type WidgetRuntimeStatus struct {
+	WidgetID       string                       `json:"widgetId"`
+	State          string                       `json:"state"` // "idle" | "loading" | "ok" | "error"
+	LastRun        *time.Time                   `json:"lastRun,omitempty"`
+	NextRefresh    *time.Time                   `json:"nextRefresh,omitempty"`
+	RefreshAfter   *time.Time                   `json:"refreshAfter,omitempty"`
+	LastError      string                       `json:"lastError,omitempty"`
+	LastDurationMs int64                        `json:"lastDurationMs"`
+	ScriptURL      string                       `json:"scriptUrl,omitempty"`
+	CardStatuses   map[string]CardRuntimeStatus `json:"cardStatuses,omitempty"`
 }
 
 // ScriptInfo summarizes a Scriptable JS script in the library.
@@ -171,21 +337,36 @@ type LogEntry struct {
 	Message  string    `json:"message"`
 }
 
+// LayoutProfile stores a named snapshot of desktop widgets and stacks.
+type LayoutProfile struct {
+	ID      string         `json:"id"`
+	Name    string         `json:"name"`
+	Widgets []WidgetConfig `json:"widgets"`
+	Updated time.Time      `json:"updated"`
+}
+
 // Settings stores global user preferences in settings.json.
 type Settings struct {
 	Theme                 string `json:"theme"`                 // "dark" | "light" | "system"
 	StartWithWindows      bool   `json:"startWithWindows"`      // HKCU Run entry
 	StartMinimized        bool   `json:"startMinimized"`        // start directly in system tray
 	SnapGrid              int    `json:"snapGrid"`              // 0, 8, or 16
+	MagneticSnap          bool   `json:"magneticSnap"`          // snap edges to siblings & monitor margins
+	PeekHotkey            string `json:"peekHotkey"`            // global hotkey (e.g. "Ctrl+Alt+W", "" = disabled)
+	PeekHotkeySet         bool   `json:"peekHotkeySet,omitempty"`
 	DefaultRefreshSeconds int    `json:"defaultRefreshSeconds"` // default 600
 	AllWidgetsHidden      bool   `json:"allWidgetsHidden"`
 	AllWidgetsLocked      bool   `json:"allWidgetsLocked"`
+	ActiveProfile         string `json:"activeProfile,omitempty"`
 }
 
 // DefaultSettings returns out-of-the-box Settings.
 func DefaultSettings() Settings {
 	return Settings{
 		Theme:                 "dark",
+		MagneticSnap:          true,
+		PeekHotkey:            "Ctrl+Alt+W",
+		PeekHotkeySet:         true,
 		StartWithWindows:      false,
 		StartMinimized:        false,
 		SnapGrid:              0,
@@ -209,6 +390,8 @@ type AppSnapshot struct {
 	Logs            []LogEntry                     `json:"logs"`
 	SizeFormats     []SizeFormatSpec               `json:"sizeFormats"`
 	VirtualDesktops []VirtualDesktopInfo           `json:"virtualDesktops,omitempty"`
+	Profiles        []LayoutProfile                `json:"profiles"`
+	PeekActive      bool                           `json:"peekActive"`
 	StorageDir      string                         `json:"storageDir"`
 	ScriptsDir      string                         `json:"scriptsDir"`
 	SystemDark      bool                           `json:"systemDark"`
@@ -219,7 +402,7 @@ type AppSnapshot struct {
 }
 
 var (
-	appVersion  = "1.1.2"
+	appVersion  = "1.2.0"
 	buildCommit = "dev"
 	buildTime   = ""
 )
