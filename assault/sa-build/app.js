@@ -539,9 +539,12 @@
     saveLoadedAt: null,
     lastAdvisorStep: null,
     lastPlanSteps: null,
+    lastPlanAnalysis: null,
     lastSimulatedStepsSig: null,
     planSimInProgress: false,
-    swapGuideCollapsed: false
+    swapGuideCollapsed: false,
+    autoPostponedOrder: {},
+    postponedPlanSigs: {}
   };
 
   function $(id) { return document.getElementById(id); }
@@ -2646,7 +2649,8 @@ var ONE_TIMER_MILESTONES = [
       });
 
       var sortedPending;
-      if (!hasCustomStepOrder(level, target)) {
+      var autoOrder = state.autoPostponedOrder && state.autoPostponedOrder[planOrderKey(level, target)];
+      if (!hasCustomStepOrder(level, target) && !(autoOrder && autoOrder.length)) {
         sortedPending = sortSmartSteps(target, pendingSteps);
       } else {
         sortedPending = applyStepOrder(level, target, pendingSteps);
@@ -2790,6 +2794,10 @@ var ONE_TIMER_MILESTONES = [
     buildDustCache = {};
     buildKillTimeCache = {};
     topPlanSimCache = {};
+    planAnalysisCache = {};
+    state.lastPlanAnalysis = null;
+    state.autoPostponedOrder = {};
+    state.postponedPlanSigs = {};
     state._cachedDiag = null;
     var rec = bestRunnable(state.level);
     var rate = activeDustPs(rec);
@@ -2931,12 +2939,19 @@ var ONE_TIMER_MILESTONES = [
   }
 
   function resetStepOrder(level, build) {
-    if (!state.stepOrder || !build) return;
+    if (!build) return;
     var k = planOrderKey(level, build);
     var legacyK = String(level) + "::" + (build.n || "");
-    delete state.stepOrder[k];
-    delete state.stepOrder[legacyK];
-    try { localStorage.setItem("saPlanner.stepOrder", JSON.stringify(state.stepOrder)); } catch (e) {}
+    if (state.stepOrder) {
+      delete state.stepOrder[k];
+      delete state.stepOrder[legacyK];
+      try { localStorage.setItem("saPlanner.stepOrder", JSON.stringify(state.stepOrder)); } catch (e) {}
+    }
+    if (state.autoPostponedOrder) {
+      delete state.autoPostponedOrder[k];
+      delete state.autoPostponedOrder[legacyK];
+    }
+    state.postponedPlanSigs = {};
   }
 
   function sortSmartSteps(build, steps) {
@@ -3160,9 +3175,13 @@ var ONE_TIMER_MILESTONES = [
   function applyStepOrder(level, build, steps) {
     if (!build || !steps || steps.length <= 1) return steps;
     var saved = getSavedStepOrder(level, build);
-    if (!saved || !saved.length) return enforceStepDependencies(sortSmartSteps(build, steps));
+    var autoSaved = (!saved || !saved.length) && state.autoPostponedOrder
+      ? state.autoPostponedOrder[planOrderKey(level, build)]
+      : null;
+    var activeSaved = (saved && saved.length) ? saved : autoSaved;
+    if (!activeSaved || !activeSaved.length) return enforceStepDependencies(sortSmartSteps(build, steps));
     var rankMap = {};
-    saved.forEach(function (id, idx) { rankMap[id] = idx; });
+    activeSaved.forEach(function (id, idx) { rankMap[id] = idx; });
     var ordered = steps.slice().sort(function (a, b) {
       if (!!a.completed !== !!b.completed) return a.completed ? -1 : 1;
       var ka = stepKey(a);
@@ -5381,12 +5400,21 @@ var ONE_TIMER_MILESTONES = [
     var boxClass = "delta-box" + (isModal ? "" : " collapsible") + (isCollapsed ? " collapsed" : "");
     var boxId = isModal ? "" : " id='swapGuideBox'";
 
+    var matchAna = !isModal ? getMatchingPlanAnalysis(b, state.level) : null;
+    var timingHtml = (!isModal && matchAna && matchAna.hasSwaps && matchAna.swapPoint)
+      ? renderSwapTimingNoteHtml(matchAna)
+      : "";
+    var timingWrapHtml = !isModal
+      ? ("<div class='swap-timing-row' id='recSwapTimingNote' data-build-id='" + esc(buildId(b)) + "'" + (timingHtml ? "" : " style='display:none;'") + ">" + timingHtml + "</div>")
+      : "";
+
     return "<div" + boxId + " class='" + boxClass + "' style='margin-top:10px;'" + clickAttr + ">" +
       "<div class='delta-title'>" +
         "<div class='delta-title-left'>" + ICONS.warn + "<span>" + esc(title) + "</span></div>" +
         (isModal ? "" : chevronSvg) +
       "</div>" +
       "<div class='delta-rows'>" + dRows.join("") + "</div>" +
+      timingWrapHtml +
       "</div>";
   }
 
@@ -5891,8 +5919,8 @@ var ONE_TIMER_MILESTONES = [
 
     var listEl = $("spStepList");
     if (listEl) {
-      var timeEls = listEl.querySelectorAll(".sp-time");
-      var subEls = listEl.querySelectorAll(".sp-sub");
+      var timeEls = listEl.querySelectorAll(".sp-item .sp-time");
+      var subEls = listEl.querySelectorAll(".sp-item .sp-sub");
       var pSteps = state.lastPlanSteps;
       for (var pi = 0; pi < pSteps.length; pi++) {
         var pst = pSteps[pi];
@@ -5907,11 +5935,18 @@ var ONE_TIMER_MILESTONES = [
           if (tEl.classList.contains("ready")) tEl.classList.remove("ready");
         }
         if (pst._stepRate && isFinite(pst._stepRate) && Math.abs(pst._stepRate - defaultRate) > 1e6) {
-          tEl.title = "Wait: " + pStr + " @ " + prettify(pst._stepRate) + "/s simulated earn rate (9001 fights)";
+          tEl.title = "Wait: " + pStr + " @ " + prettify(pst._stepRate) + "/s simulated earn rate (CRN sim)";
           if (subEls && subEls[pi]) {
             var subText = subEls[pi].textContent || "";
             if (!subText.includes("Sim:")) {
-              subEls[pi].textContent = subText + " · Sim: " + prettify(pst._stepRate) + "/s";
+              var negEl = subEls[pi].querySelector ? subEls[pi].querySelector(".sp-neg-tag") : null;
+              var simSpan = document.createElement ? document.createElement("span") : null;
+              if (simSpan && negEl) {
+                simSpan.textContent = " · Sim: " + prettify(pst._stepRate) + "/s";
+                subEls[pi].insertBefore(simSpan, negEl);
+              } else {
+                subEls[pi].textContent = subText + " · Sim: " + prettify(pst._stepRate) + "/s";
+              }
             }
           }
         }
@@ -5995,37 +6030,395 @@ var ONE_TIMER_MILESTONES = [
   var betterSimToken = 0;
   var stepSimCache = {};
   var planRatesCache = {};
+  var planAnalysisCache = {};
 
   function getStepCfgKey(fightLevel, cfg) {
     if (!cfg) return "";
-    var eqStr = (cfg.equipped || []).map(function (k) {
+    var eqStr = (cfg.equipped || []).slice().sort().map(function (k) {
       return k + ":" + (cfg.items && cfg.items[k] ? cfg.items[k].level : 1);
     }).join(",");
     var ringLv = (cfg.ring && cfg.ring.level) || 0;
     var ringOT = (cfg.oneTimers && cfg.oneTimers.The_Ring) ? 1 : 0;
-    return fightLevel + "|" + ringLv + "|" + ringOT + "|" + eqStr;
+    var ringModsStr = (cfg.ring && cfg.ring.mods)
+      ? cfg.ring.mods.map(function (m) { return String(m).toLowerCase(); }).sort().join(",")
+      : "";
+    var extraLimbsVal = cfg.extraLimbs || 0;
+    return fightLevel + "|" + ringLv + "|" + ringOT + "|" + ringModsStr + "|" + extraLimbsVal + "|" + eqStr;
   }
 
+  function simStepMetrics(fightLevel, cfg) {
+    if (typeof SASimEngine === "undefined" || !cfg) return { dustPs: 0, effSecPerKill: Infinity };
+    var cfgKey = getStepCfgKey(fightLevel, cfg);
+    if (stepSimCache[cfgKey] !== undefined) {
+      return stepSimCache[cfgKey];
+    }
+    try {
+      var res = SASimEngine.runBatch(cfg, {
+        kills: 220,
+        maxKills: 220,
+        maxFights: 320,
+        fights: 320,
+        ticks: 150000,
+        seed: 0x5A17
+      });
+      var dps = (res && res.dustPs > 0 && isFinite(res.dustPs)) ? res.dustPs : 0;
+      var effK = (res && res.kills > 0 && res.effSecPerKill > 0)
+        ? res.effSecPerKill
+        : ((res && res.kills > 0 && res.secPerKill > 0) ? res.secPerKill : Infinity);
+      var out = { dustPs: dps, effSecPerKill: effK };
+      stepSimCache[cfgKey] = out;
+      return out;
+    } catch (err) {
+      console.warn("Step sim error:", err);
+      return { dustPs: 0, effSecPerKill: Infinity };
+    }
+  }
+
+  function buildTargetSwapConfig(build, currentCfg, delta) {
+    if (!build || !build.i || !currentCfg) return null;
+    var targetKeys = Object.keys(build.i);
+    var maxLimbSlots = 4 + (currentCfg.extraLimbs || 0);
+    if (maxLimbSlots < targetKeys.length) return null;
+    if (build.r && !(currentCfg.oneTimers && currentCfg.oneTimers.The_Ring)) return null;
+    for (var ti = 0; ti < targetKeys.length; ti++) {
+      if (!currentCfg.items || !currentCfg.items[targetKeys[ti]]) return null;
+    }
+    var swapCfg = JSON.parse(JSON.stringify(currentCfg));
+    var newEq = targetKeys.slice();
+    var extraList = (delta && delta.extraLimbOptimal) ? delta.extraLimbOptimal : [];
+    for (var ei = 0; ei < extraList.length && newEq.length < maxLimbSlots; ei++) {
+      var ek = extraList[ei] && extraList[ei].item;
+      if (ek && newEq.indexOf(ek) === -1 && swapCfg.items[ek]) {
+        newEq.push(ek);
+      }
+    }
+    Object.keys(swapCfg.items).forEach(function (ik) {
+      swapCfg.items[ik].equipped = newEq.indexOf(ik) !== -1;
+    });
+    swapCfg.equipped = newEq;
+    if (build.r) {
+      var rawMods = (delta && delta.reqMods && delta.reqMods.length) ? delta.reqMods : (build.r.m || []);
+      var simMods = rawMods.map(toSimRingModName).filter(Boolean);
+      if (simMods.length) {
+        swapCfg.ring.mods = simMods.slice();
+        swapCfg.rings.mods = simMods.slice();
+      }
+    }
+    return swapCfg;
+  }
+
+  function postponeNegativeStepsInOrder(pending, negKeySet) {
+    if (!pending || pending.length <= 1 || !negKeySet) {
+      return { steps: pending || [], changed: false, postponedKeys: [] };
+    }
+    var closure = {};
+    Object.keys(negKeySet).forEach(function (k) {
+      if (negKeySet[k]) closure[k] = true;
+    });
+    var added = true;
+    while (added) {
+      added = false;
+      for (var i = 0; i < pending.length; i++) {
+        var si = pending[i];
+        var ki = stepKey(si);
+        if (closure[ki]) continue;
+        for (var j = 0; j < pending.length; j++) {
+          var sj = pending[j];
+          if (closure[stepKey(sj)] && stepMustPrecede(sj, si)) {
+            closure[ki] = true;
+            added = true;
+            break;
+          }
+        }
+      }
+    }
+    var keep = [];
+    var delayed = [];
+    for (var pi = 0; pi < pending.length; pi++) {
+      var st = pending[pi];
+      if (closure[stepKey(st)]) delayed.push(st);
+      else keep.push(st);
+    }
+    var reordered = enforceStepDependencies(keep.concat(delayed));
+    var beforeSig = pending.map(stepKey).join("|");
+    var afterSig = reordered.map(stepKey).join("|");
+    return {
+      steps: reordered,
+      changed: beforeSig !== afterSig,
+      postponedKeys: delayed.map(stepKey)
+    };
+  }
+
+  function getMatchingPlanAnalysis(build, level) {
+    var a = state.lastPlanAnalysis;
+    if (!a || !build) return null;
+    if (a.buildId !== buildId(build)) return null;
+    var checkLvl = level != null ? Number(level) : Number(state.level);
+    if (Number(a.planLevel) !== checkLvl && Number(a.fightLevel) !== checkLvl) return null;
+    return a;
+  }
+
+  function renderSwapMarkerHtml(swapPoint, targetName) {
+    if (!swapPoint) return "";
+    var isEnd = swapPoint.type === "end";
+    var cls = "sp-swap-marker" + (isEnd ? " is-end" : "");
+    var label;
+    if (swapPoint.type === "now") {
+      label = "Swap to " + (targetName || "target") + " now (already outperforms current loadout)";
+    } else if (swapPoint.type === "afterStep") {
+      label = "Best point to swap to " + (targetName || "target") + " loadout";
+    } else {
+      label = "Keep current loadout until plan completes, then swap to " + (targetName || "target");
+    }
+    var rateStr = (swapPoint.fromRate > 0 && swapPoint.toRate > 0)
+      ? (prettify(swapPoint.fromRate) + "/s → " + prettify(swapPoint.toRate) + "/s" +
+         (swapPoint.gainPct >= 1 ? (" (+" + Math.round(swapPoint.gainPct) + "%)") : ""))
+      : (swapPoint.toRate > 0 ? (prettify(swapPoint.toRate) + "/s") : "");
+    return "<li class='" + cls + "' data-swap-marker='1'>" +
+      "<span class='sp-swap-marker-left'>" + ICONS.target + "<span>" + esc(label) + "</span></span>" +
+      (rateStr ? ("<span class='sp-swap-marker-rate'>" + esc(rateStr) + "</span>") : "") +
+      "</li>";
+  }
+
+  function renderSwapTimingNoteHtml(analysis) {
+    if (!analysis || !analysis.hasSwaps || !analysis.swapPoint) return "";
+    var sp = analysis.swapPoint;
+    var tgt = esc(analysis.targetName || "target build");
+    var ratePart = (sp.fromRate > 0 && sp.toRate > 0)
+      ? (" <span class='mono' style='color:var(--buy);'>(" + prettify(sp.fromRate) + "/s → " + prettify(sp.toRate) + "/s)</span>")
+      : "";
+    if (sp.type === "now") {
+      return "<span class='pill sm buy'>" + ICONS.target + " Optimal Swap: Now</span>" +
+        "<span>Swapping to <strong>" + tgt + "</strong> right away increases dust/s" + ratePart + ".</span>";
+    }
+    if (sp.type === "afterStep" && sp.afterStepLabel) {
+      return "<span class='pill sm buy'>" + ICONS.target + " Optimal Swap: After Step</span>" +
+        "<span>Best to swap after <strong>" + esc(sp.afterStepLabel) + "</strong>" + ratePart + ".</span>";
+    }
+    return "<span class='pill sm info'>" + ICONS.clock + " Optimal Swap: End of Plan</span>" +
+      "<span>Current loadout earns faster until all upgrades finish" + ratePart + ".</span>";
+  }
+
+  function renderAdvisorIntelAlertsHtml(analysis, pick) {
+    if (!analysis || !pick || !pick.build || analysis.buildId !== buildId(pick.build)) return "";
+    var out = [];
+    var sp = analysis.swapPoint;
+    if (analysis.hasSwaps && sp) {
+      var rateTxt = (sp.fromRate > 0 && sp.toRate > 0)
+        ? (" (<b>" + prettify(sp.fromRate) + "/s → " + prettify(sp.toRate) + "/s</b>" +
+           (sp.gainPct >= 1 ? (", +" + Math.round(sp.gainPct) + "%") : "") + ")")
+        : "";
+      if (sp.type === "now") {
+        out.push(
+          "<div class='adv-intel-banner swap'>" +
+            "<div class='adv-intel-body'>" + ICONS.target +
+            "<div><strong>Swap Recommended Now:</strong> Switching to <b>" + esc(analysis.targetName) + "</b> immediately earns more dust/s" + rateTxt + " and speeds up remaining upgrades.</div>" +
+            "</div>" +
+          "</div>"
+        );
+      } else if (sp.type === "afterStep" && sp.afterStepLabel) {
+        out.push(
+          "<div class='adv-intel-banner info'>" +
+            "<div class='adv-intel-body'>" + ICONS.target +
+            "<div><strong>Best Swap Point:</strong> Keep your current loadout until <b>" + esc(sp.afterStepLabel) + "</b> finishes, then swap to <b>" + esc(analysis.targetName) + "</b>" + rateTxt + ".</div>" +
+            "</div>" +
+          "</div>"
+        );
+      }
+    }
+
+    var negs = analysis.negAlerts || [];
+    if (negs.length > 0) {
+      var activeKey = pick.step ? stepKey(pick.step) : null;
+      var activeNeg = activeKey ? negs.find(function (n) { return n.stepKey === activeKey; }) : null;
+      var negKeyMap = {};
+      negs.forEach(function (n) { negKeyMap[n.stepKey] = true; });
+      var pendingSteps = (pick.allSteps || []).filter(function (s) { return s && !s.completed; });
+      var postCheck = postponeNegativeStepsInOrder(pendingSteps, negKeyMap);
+      var showPostponeBtn = postCheck.changed && hasCustomStepOrder(state.level, pick.build);
+      var btnHtml = showPostponeBtn
+        ? "<button type='button' class='btn sm ghost' onclick='window.saPostponeNegativeSteps&&saPostponeNegativeSteps()'>Postpone to end</button>"
+        : "";
+
+      var msgHtml;
+      if (activeNeg) {
+        msgHtml = "<strong>Income Drop Warning:</strong> Upgrading <b>" + esc(activeNeg.label) + "</b> on your current loadout reduces dust/s from <b>" +
+          prettify(activeNeg.preRate) + "/s</b> to <b>" + prettify(activeNeg.postRate) + "/s</b> (<b>-" + activeNeg.pctDrop.toFixed(1) + "%</b>). " +
+          (analysis.hasSwaps ? ("Consider holding dust until ready to swap to <b>" + esc(analysis.targetName) + "</b>.") : "Postponing it avoids slowing down other upgrades.");
+      } else {
+        var lbls = negs.map(function (n) {
+          return esc(n.label) + " (-" + n.pctDrop.toFixed(1) + "%)";
+        }).join(", ");
+        var wasAuto = analysis.postponedKeys && analysis.postponedKeys.length > 0;
+        msgHtml = "<strong>Negative-Income Upgrade" + (negs.length > 1 ? "s" : "") + (wasAuto ? " Postponed" : " Detected") + ":</strong> " +
+          lbls + " reduce" + (negs.length === 1 ? "s" : "") + " current loadout dust/s and " +
+          (wasAuto ? ((negs.length === 1 ? "was" : "were") + " automatically moved to the end of the plan.") : "should wait until needed for the swap.");
+      }
+
+      out.push(
+        "<div class='adv-intel-banner warn'>" +
+          "<div class='adv-intel-body'>" + ICONS.warn + "<div>" + msgHtml + "</div></div>" +
+          btnHtml +
+        "</div>"
+      );
+    }
+    return out.join("");
+  }
+
+  function refreshPlanIntelligenceUI() {
+    var pick = state._cachedPick;
+    var analysis = (pick && pick.build) ? getMatchingPlanAnalysis(pick.build, state.level) : state.lastPlanAnalysis;
+
+    var timingEl = $("recSwapTimingNote");
+    if (timingEl) {
+      var tBuildId = timingEl.getAttribute("data-build-id");
+      if (analysis && analysis.hasSwaps && analysis.swapPoint && (!tBuildId || tBuildId === analysis.buildId)) {
+        timingEl.innerHTML = renderSwapTimingNoteHtml(analysis);
+        timingEl.style.display = "";
+      } else {
+        timingEl.style.display = "none";
+      }
+    }
+
+    var alertsEl = $("advIntelAlerts");
+    if (alertsEl) {
+      alertsEl.innerHTML = renderAdvisorIntelAlertsHtml(analysis, pick);
+    }
+
+    var listEl = $("spStepList");
+    if (!listEl || !state.lastPlanSteps || !state.lastPlanSteps.length) return;
+
+    var oldMarkers = listEl.querySelectorAll(".sp-swap-marker");
+    for (var mi = 0; mi < oldMarkers.length; mi++) {
+      if (oldMarkers[mi].parentNode) oldMarkers[mi].parentNode.removeChild(oldMarkers[mi]);
+    }
+
+    var itemEls = listEl.querySelectorAll(".sp-item");
+    var steps = state.lastPlanSteps;
+    var negByKey = {};
+    if (analysis && analysis.negAlerts) {
+      analysis.negAlerts.forEach(function (n) { negByKey[n.stepKey] = n; });
+    }
+
+    var firstPendingIdx = -1;
+    var lastPendingIdx = -1;
+    var swapAfterIdx = -1;
+    var sp = analysis && analysis.hasSwaps ? analysis.swapPoint : null;
+
+    for (var i = 0; i < steps.length; i++) {
+      var st = steps[i];
+      var el = itemEls[i];
+      if (!st || !el) continue;
+      if (!st.completed) {
+        if (firstPendingIdx === -1) firstPendingIdx = i;
+        lastPendingIdx = i;
+      }
+      var sk = stepKey(st);
+      if (sp && sp.type === "afterStep" && sp.afterStepKey === sk) {
+        swapAfterIdx = i;
+      }
+      var neg = st._negImpact || negByKey[sk] || null;
+      el.classList.toggle("neg-impact", !st.completed && !!neg);
+      var subEl = el.querySelector(".sp-sub");
+      if (subEl) {
+        var oldNegTag = subEl.querySelector(".sp-neg-tag");
+        if (!st.completed && neg) {
+          var negTxt = " · ⚠ -" + neg.pctDrop.toFixed(1) + "% Dust/s (Postponed/Hold)";
+          if (!oldNegTag && document.createElement) {
+            var tagSpan = document.createElement("span");
+            tagSpan.className = "sp-neg-tag";
+            tagSpan.textContent = negTxt;
+            subEl.appendChild(tagSpan);
+          } else if (oldNegTag && oldNegTag.textContent !== negTxt) {
+            oldNegTag.textContent = negTxt;
+          }
+        } else if (oldNegTag && oldNegTag.parentNode) {
+          oldNegTag.parentNode.removeChild(oldNegTag);
+        }
+      }
+    }
+
+    if (sp && itemEls.length) {
+      var markerHtml = renderSwapMarkerHtml(sp, analysis.targetName || (pick && pick.build && pick.build.n));
+      if (markerHtml) {
+        var targetItem = null;
+        var pos = null;
+        if (sp.type === "now" && firstPendingIdx !== -1 && itemEls[firstPendingIdx]) {
+          targetItem = itemEls[firstPendingIdx];
+          pos = "beforebegin";
+        } else if (sp.type === "afterStep" && swapAfterIdx !== -1 && itemEls[swapAfterIdx]) {
+          targetItem = itemEls[swapAfterIdx];
+          pos = "afterend";
+        } else if (sp.type === "end" && lastPendingIdx !== -1 && itemEls[lastPendingIdx]) {
+          targetItem = itemEls[lastPendingIdx];
+          pos = "afterend";
+        }
+        if (targetItem && targetItem.insertAdjacentHTML) {
+          targetItem.insertAdjacentHTML(pos, markerHtml);
+        }
+      }
+    }
+  }
+
+  window.saPostponeNegativeSteps = function () {
+    var pick = state._cachedPick;
+    var analysis = state.lastPlanAnalysis;
+    if (!pick || !pick.build || !analysis || !analysis.negAlerts || !analysis.negAlerts.length) return;
+    var stepsCopy = (pick.allSteps || []).slice();
+    var done = stepsCopy.filter(function (s) { return s && s.completed; });
+    var pending = stepsCopy.filter(function (s) { return s && !s.completed; });
+    var negMap = {};
+    analysis.negAlerts.forEach(function (n) { negMap[n.stepKey] = true; });
+    var res = postponeNegativeStepsInOrder(pending, negMap);
+    if (!res.changed) return;
+    var newAll = done.concat(res.steps);
+    var keys = newAll.map(stepKey);
+    saveStepOrder(state.level, pick.build, keys);
+    if (state.lockedPlans && state.lockedPlans[String(state.level)]) {
+      var entry = state.lockedPlans[String(state.level)];
+      if (typeof entry === "object") {
+        entry.steps = newAll;
+        try { localStorage.setItem("saPlanner.lockedPlans", JSON.stringify(state.lockedPlans)); } catch (e) {}
+      }
+    }
+    state.lastSimulatedStepsSig = null;
+    state.activePlanSimSig = null;
+    state.lastPlanAnalysis = null;
+    toast("Postponed " + analysis.negAlerts.length + " negative-income step" + (analysis.negAlerts.length > 1 ? "s" : "") + " to end of plan");
+    var rec = bestRunnable(state.level);
+    var rate = activeDustPs(rec);
+    renderChips(rec, rate);
+    renderRecommended(rec, rate);
+    renderNext(rec, rate);
+  };
+
   function triggerPlanStepSimulation(build, steps, defaultRate) {
-    if (typeof SASimEngine === "undefined" || !state.save || !steps || steps.length <= 1) return;
+    if (typeof SASimEngine === "undefined" || !state.save || !steps || !steps.length) return;
 
     var pending = steps.filter(function (s) { return !s.completed; });
     if (!pending.length) return;
 
-    var fightLevel = (state.ab && (state.ab.enemyLevel || state.ab.maxEnemyLevel)) || state.level || 1;
+    var planLevel = Number(state.level || 1);
+    var fightLevel = (state.ab && (state.ab.enemyLevel || state.ab.maxEnemyLevel)) || planLevel || 1;
+    var mode = getLevelMode(planLevel);
+    var delta = build ? loadoutDelta(build, fightLevel, mode) : null;
+    var hasSwaps = !!(delta && !delta.aligned);
     var stepsSig = pending.map(function (s) { return stepKey(s) + "@" + (s.to || 1); }).join(";");
     var loadoutSig = getLoadoutSignature();
-    var fullSig = "sig:" + fightLevel + "|" + loadoutSig + "|" + stepsSig;
+    var fullSig = "sig:" + fightLevel + "|" + loadoutSig + "|" + (hasSwaps ? "sw|" : "") + stepsSig;
     var bId = build ? buildId(build) : "active";
-    var planCacheKey = fightLevel + "|" + bId + "|" + stepsSig;
+    var planCacheKey = fightLevel + "|" + bId + "|" + (hasSwaps ? "sw|" : "") + stepsSig;
 
     // Fast-path 1: Already marked as fully simulated for this exact sequence
     if (state.lastSimulatedStepsSig === fullSig) {
+      if (planAnalysisCache[planCacheKey] && (!state.lastPlanAnalysis || state.lastPlanAnalysis.buildId !== bId)) {
+        state.lastPlanAnalysis = planAnalysisCache[planCacheKey];
+        refreshPlanIntelligenceUI();
+      }
       return;
     }
 
-    // Fast-path 2: Plan rates already computed for this exact save and step sequence!
-    // No combat simulation needed; simply apply the rates in 0ms!
+    // Fast-path 2: Plan rates & analysis already computed for this exact save and step sequence!
     if (planRatesCache[planCacheKey]) {
       var cached = planRatesCache[planCacheKey];
       for (var ci = 0; ci < pending.length; ci++) {
@@ -6033,12 +6426,18 @@ var ONE_TIMER_MILESTONES = [
           pending[ci]._stepRate = cached[ci].stepRate;
           pending[ci]._postRate = cached[ci].postRate;
           pending[ci]._postRateLevel = cached[ci].postRateLevel;
+          pending[ci]._negImpact = cached[ci].negImpact || null;
+          pending[ci]._swapAfter = cached[ci].swapAfter || null;
         }
       }
       state.lastSimulatedStepsSig = fullSig;
       state.activePlanSimSig = null;
+      if (planAnalysisCache[planCacheKey]) {
+        state.lastPlanAnalysis = planAnalysisCache[planCacheKey];
+      }
       updatePlanSimIndicator(false, pending.length, pending.length);
       refreshPlanPopoverWaitTimes();
+      refreshPlanIntelligenceUI();
       return;
     }
 
@@ -6053,7 +6452,35 @@ var ONE_TIMER_MILESTONES = [
 
     var baseCfg = SASimEngine.normalizeConfig({ save: state.save, level: fightLevel });
     var currentCfg = JSON.parse(JSON.stringify(baseCfg));
-    var currentRate = (state.simulatedDustPs && state.simulatedDustPs > 0) ? state.simulatedDustPs : defaultRate;
+    var baseMet = simStepMetrics(fightLevel, currentCfg);
+    var currentRate = (baseMet.dustPs > 0) ? baseMet.dustPs : ((state.simulatedDustPs && state.simulatedDustPs > 0) ? state.simulatedDustPs : defaultRate);
+    var currentEffK = baseMet.effSecPerKill;
+
+    var swapPoint = null;
+    var hasSwapped = false;
+    var negAlerts = [];
+
+    if (hasSwaps && build) {
+      var swapCfg0 = buildTargetSwapConfig(build, currentCfg, delta);
+      if (swapCfg0) {
+        var swMet0 = simStepMetrics(fightLevel, swapCfg0);
+        if (swMet0.dustPs > currentRate * 1.015) {
+          swapPoint = {
+            type: "now",
+            afterStepKey: null,
+            afterStepLabel: null,
+            fromRate: currentRate,
+            toRate: swMet0.dustPs,
+            gain: swMet0.dustPs - currentRate,
+            gainPct: currentRate > 0 ? (((swMet0.dustPs - currentRate) / currentRate) * 100) : 100
+          };
+          hasSwapped = true;
+          currentCfg = swapCfg0;
+          currentRate = swMet0.dustPs;
+          currentEffK = swMet0.effSecPerKill;
+        }
+      }
+    }
 
     var stepIdx = 0;
 
@@ -6061,13 +6488,83 @@ var ONE_TIMER_MILESTONES = [
       if (currentToken !== planSimToken) return;
 
       if (stepIdx >= pending.length) {
+        if (hasSwaps && !hasSwapped && build) {
+          var finalSwapCfg = buildTargetSwapConfig(build, currentCfg, delta);
+          if (finalSwapCfg) {
+            var finalSwMet = simStepMetrics(fightLevel, finalSwapCfg);
+            var lastStep = pending[pending.length - 1];
+            swapPoint = {
+              type: "end",
+              afterStepKey: lastStep ? stepKey(lastStep) : null,
+              afterStepLabel: lastStep ? stepLabel(lastStep) : null,
+              fromRate: currentRate,
+              toRate: finalSwMet.dustPs,
+              gain: finalSwMet.dustPs - currentRate,
+              gainPct: currentRate > 0 ? (((finalSwMet.dustPs - currentRate) / currentRate) * 100) : 0
+            };
+          }
+        }
+
+        var postponeSig = fightLevel + "|" + bId + "|" + pending.map(stepKey).sort().join(";");
+        if (negAlerts.length > 0 && pending.length > 1 && build && !hasCustomStepOrder(planLevel, build)) {
+          if (!state.postponedPlanSigs[postponeSig]) {
+            var negMap = {};
+            negAlerts.forEach(function (n) { negMap[n.stepKey] = true; });
+            var postRes = postponeNegativeStepsInOrder(pending, negMap);
+            if (postRes.changed) {
+              state.postponedPlanSigs[postponeSig] = { postponedKeys: postRes.postponedKeys };
+              var doneList = steps.filter(function (s) { return s && s.completed; });
+              var newAll = doneList.concat(postRes.steps);
+              if (!state.autoPostponedOrder) state.autoPostponedOrder = {};
+              state.autoPostponedOrder[planOrderKey(planLevel, build)] = newAll.map(stepKey);
+              if (state.lockedPlans && state.lockedPlans[String(planLevel)]) {
+                var lockEntry = state.lockedPlans[String(planLevel)];
+                if (typeof lockEntry === "object" && buildId(findLockedTarget(planLevel, lockEntry) || {}) === bId) {
+                  lockEntry.steps = newAll;
+                  try { localStorage.setItem("saPlanner.lockedPlans", JSON.stringify(state.lockedPlans)); } catch (e) {}
+                }
+              }
+              state.lastSimulatedStepsSig = null;
+              state.activePlanSimSig = null;
+              updatePlanSimIndicator(false, pending.length, pending.length);
+              var curRec = bestRunnable(planLevel);
+              var curRate = activeDustPs(curRec) || defaultRate;
+              renderChips(curRec, curRate);
+              renderRecommended(curRec, curRate);
+              renderNext(curRec, curRate);
+              return;
+            }
+          }
+        }
+
+        var prevPost = state.postponedPlanSigs[postponeSig];
+        var analysis = {
+          buildId: bId,
+          targetName: build ? build.n : "Target",
+          planLevel: planLevel,
+          fightLevel: fightLevel,
+          hasSwaps: hasSwaps,
+          swapPoint: swapPoint,
+          negAlerts: negAlerts,
+          postponedKeys: prevPost ? prevPost.postponedKeys : []
+        };
+        planAnalysisCache[planCacheKey] = analysis;
+        state.lastPlanAnalysis = analysis;
+
         state.lastSimulatedStepsSig = fullSig;
         state.activePlanSimSig = null;
         planRatesCache[planCacheKey] = pending.map(function (s) {
-          return { stepRate: s._stepRate, postRate: s._postRate, postRateLevel: s._postRateLevel };
+          return {
+            stepRate: s._stepRate,
+            postRate: s._postRate,
+            postRateLevel: s._postRateLevel,
+            negImpact: s._negImpact || null,
+            swapAfter: s._swapAfter || null
+          };
         });
         updatePlanSimIndicator(false, pending.length, pending.length);
         refreshPlanPopoverWaitTimes();
+        refreshPlanIntelligenceUI();
         if (state.lastBetterBuilds && state.lastBetterBuilds.length) {
           for (var bi = 0; bi < state.lastBetterBuilds.length; bi++) {
             var bCand = state.lastBetterBuilds[bi];
@@ -6080,7 +6577,11 @@ var ONE_TIMER_MILESTONES = [
       }
 
       var st = pending[stepIdx];
+      var preRate = currentRate;
+      var preEffK = currentEffK;
       st._stepRate = currentRate;
+      st._negImpact = null;
+      st._swapAfter = null;
 
       var affectsCombat = false;
       if (st.kind === "level" || st.kind === "contract") {
@@ -6103,21 +6604,53 @@ var ONE_TIMER_MILESTONES = [
       } else if (st.kind === "ringUnlock") {
         currentCfg.oneTimers.The_Ring = true;
         affectsCombat = true;
+      } else if (st.kind === "limbs") {
+        var lNext = st.to != null ? Number(st.to) : ((currentCfg.extraLimbs || 0) + 1);
+        currentCfg.extraLimbs = lNext;
+        if (currentCfg.bonuses) currentCfg.bonuses.Extra_Limbs = lNext;
       }
 
       if (affectsCombat) {
-        var cfgKey = getStepCfgKey(fightLevel, currentCfg);
-        if (stepSimCache[cfgKey] != null && stepSimCache[cfgKey] > 0) {
-          currentRate = stepSimCache[cfgKey];
-        } else {
-          try {
-            var simRes = SASimEngine.runBatch(currentCfg, { kills: 9001, maxKills: 9001, maxFights: 9001, fights: 9001, ticks: 1000000 });
-            if (simRes && simRes.dustPs > 0) {
-              currentRate = simRes.dustPs;
-              stepSimCache[cfgKey] = currentRate;
-            }
-          } catch (err) {
-            console.warn("Step sim error:", err);
+        var stepMet = simStepMetrics(fightLevel, currentCfg);
+        if (stepMet.dustPs > 0) {
+          var improvesPushSpeed = (mode === "push") && isFinite(preEffK) && isFinite(stepMet.effSecPerKill) && (stepMet.effSecPerKill < preEffK - 0.05);
+          if (preRate > 0 && stepMet.dustPs < preRate * 0.985 && !improvesPushSpeed) {
+            var negInfo = {
+              stepKey: stepKey(st),
+              label: stepLabel(st),
+              preRate: preRate,
+              postRate: stepMet.dustPs,
+              deltaRate: stepMet.dustPs - preRate,
+              pctDrop: (1 - (stepMet.dustPs / preRate)) * 100,
+              onSwapped: hasSwapped
+            };
+            st._negImpact = negInfo;
+            negAlerts.push(negInfo);
+          }
+          currentRate = stepMet.dustPs;
+          currentEffK = stepMet.effSecPerKill;
+        }
+      }
+
+      if (hasSwaps && !hasSwapped && build) {
+        var candSwapCfg = buildTargetSwapConfig(build, currentCfg, delta);
+        if (candSwapCfg) {
+          var candSwMet = simStepMetrics(fightLevel, candSwapCfg);
+          if (candSwMet.dustPs > currentRate * 1.015) {
+            swapPoint = {
+              type: "afterStep",
+              afterStepKey: stepKey(st),
+              afterStepLabel: stepLabel(st),
+              fromRate: currentRate,
+              toRate: candSwMet.dustPs,
+              gain: candSwMet.dustPs - currentRate,
+              gainPct: currentRate > 0 ? (((candSwMet.dustPs - currentRate) / currentRate) * 100) : 100
+            };
+            st._swapAfter = swapPoint;
+            hasSwapped = true;
+            currentCfg = candSwapCfg;
+            currentRate = candSwMet.dustPs;
+            currentEffK = candSwMet.effSecPerKill;
           }
         }
       }
@@ -6311,19 +6844,9 @@ var ONE_TIMER_MILESTONES = [
       }
 
       if (affectsCombat) {
-        var cfgKey = getStepCfgKey(fightLevel, currentCfg);
-        if (stepSimCache[cfgKey] != null && stepSimCache[cfgKey] > 0) {
-          currentRate = stepSimCache[cfgKey];
-        } else {
-          try {
-            var simRes = SASimEngine.runBatch(currentCfg, { kills: 9001, maxKills: 9001, maxFights: 9001, fights: 9001, ticks: 1000000 });
-            if (simRes && simRes.dustPs > 0) {
-              currentRate = simRes.dustPs;
-              stepSimCache[cfgKey] = currentRate;
-            }
-          } catch (err) {
-            console.warn("Build list step sim error:", err);
-          }
+        var stepMet = simStepMetrics(fightLevel, currentCfg);
+        if (stepMet && stepMet.dustPs > 0) {
+          currentRate = stepMet.dustPs;
         }
       }
 
@@ -6359,6 +6882,12 @@ var ONE_TIMER_MILESTONES = [
     var isCustom = canDrag && hasCustomStepOrder(state.level, pick.build);
 
     var calc = calculateStepWaitTimes(steps, bnk, rate);
+    var matchAnalysis = getMatchingPlanAnalysis(pick.build, state.level);
+    var sp = matchAnalysis && matchAnalysis.hasSwaps ? matchAnalysis.swapPoint : null;
+    var negByKey = {};
+    if (matchAnalysis && matchAnalysis.negAlerts) {
+      matchAnalysis.negAlerts.forEach(function (n) { negByKey[n.stepKey] = n; });
+    }
 
     var itemsHtml = steps.map(function (st, idx) {
       if (st.completed) {
@@ -6392,21 +6921,29 @@ var ONE_TIMER_MILESTONES = [
       var timeTip = "";
       if (st._stepRate && isFinite(st._stepRate) && Math.abs(st._stepRate - rate) > 1e6) {
         subLines.push("Sim: " + prettify(st._stepRate) + "/s");
-        timeTip = " title='Estimated wait: " + esc(timeStr) + " @ " + prettify(st._stepRate) + "/s simulated earn rate (9001 fights)'";
+        timeTip = " title='Estimated wait: " + esc(timeStr) + " @ " + prettify(st._stepRate) + "/s simulated earn rate (CRN sim)'";
       }
-      return "<li class='sp-item" + (isAct ? " active" : "") + "'" +
-        (canDrag ? " draggable='true' data-step-idx='" + idx + "' data-step-key='" + esc(stepKey(st)) + "' title='Drag or touch to reorder step priority'" : "") + ">" +
+      var sk = stepKey(st);
+      var neg = st._negImpact || negByKey[sk] || null;
+      var negHtml = neg ? ("<span class='sp-neg-tag'> · ⚠ -" + neg.pctDrop.toFixed(1) + "% Dust/s (Postponed/Hold)</span>") : "";
+      var beforeMarker = (sp && sp.type === "now" && idx === completedCount) ? renderSwapMarkerHtml(sp, pick.build && pick.build.n) : "";
+      var afterMarker = (sp && ((sp.type === "afterStep" && sp.afterStepKey === sk) || (sp.type === "end" && idx === steps.length - 1)))
+        ? renderSwapMarkerHtml(sp, pick.build && pick.build.n)
+        : "";
+      return beforeMarker +
+        "<li class='sp-item" + (isAct ? " active" : "") + (neg ? " neg-impact" : "") + "'" +
+        (canDrag ? " draggable='true' data-step-idx='" + idx + "' data-step-key='" + esc(sk) + "' title='Drag or touch to reorder step priority'" : "") + ">" +
         (canDrag ? "<span class='sp-grip'>" + ICONS.grip + "</span>" : "") +
         "<span class='sp-num'>" + (idx + 1) + "</span>" +
         "<div class='sp-main'>" +
         "<div class='sp-label " + stepClass(st) + "'>" + iconForStep(st) + "<span>" + esc(stepLabel(st)) + "</span></div>" +
-        (subLines.length ? "<div class='sp-sub'>" + esc(subLines.join(" · ")) + "</div>" : "") +
+        ((subLines.length || negHtml) ? "<div class='sp-sub'>" + esc(subLines.join(" · ")) + negHtml + "</div>" : "") +
         "</div>" +
         "<div class='sp-right'>" +
         "<span class='sp-cost'>" + esc(costStr) + "</span>" +
         "<span class='sp-time" + (w === 0 ? " ready" : "") + "'" + timeTip + ">" + esc(timeStr) + "</span>" +
         "</div>" +
-        "</li>";
+        "</li>" + afterMarker;
     }).join("");
 
     var costParts = [];
@@ -6564,6 +7101,8 @@ var ONE_TIMER_MILESTONES = [
       stepsCopy = enforceStepDependencies(stepsCopy);
       var keys = stepsCopy.map(stepKey);
       state.lastSimulatedStepsSig = null;
+      state.lastPlanAnalysis = null;
+      if (state.autoPostponedOrder) delete state.autoPostponedOrder[planOrderKey(state.level, pick.build)];
       saveStepOrder(state.level, pick.build, keys);
       if (state.lockedPlans && state.lockedPlans[String(state.level)]) {
         var entry = state.lockedPlans[String(state.level)];
@@ -6896,8 +7435,8 @@ var ONE_TIMER_MILESTONES = [
     var s = pick.step;
     state.lastAdvisorStep = s;
     state.lastPlanSteps = pick.allSteps || [s];
-    if (pick.allSteps && pick.allSteps.length > 1) {
-      triggerPlanStepSimulation(pick.build, pick.allSteps, rate);
+    if (state.lastPlanSteps && state.lastPlanSteps.length) {
+      triggerPlanStepSimulation(pick.build, state.lastPlanSteps, rate);
     }
     var bnk = bank();
     var rawCost = s.cost || 0;
@@ -7082,6 +7621,9 @@ var ONE_TIMER_MILESTONES = [
         return "<span class='pill sm buy'>+" + prettify(pick.gain) + "/s → " + esc(pick.build.n) + " (" + prettify(buildDustPs(pick.build, state.level)) + "/s)</span>";
       })() +
       "</div>" +
+      "</div>" +
+      "<div class='adv-intel-stack' id='advIntelAlerts'>" +
+      renderAdvisorIntelAlertsHtml(getMatchingPlanAnalysis(pick.build, state.level), pick) +
       "</div>" +
       "<div class='next-why'>" + why + "</div>" +
       "</div>";
@@ -8249,6 +8791,10 @@ var ONE_TIMER_MILESTONES = [
       state.isBetterSimRunning = false;
       stepSimCache = {};
       planRatesCache = {};
+      planAnalysisCache = {};
+      state.lastPlanAnalysis = null;
+      state.autoPostponedOrder = {};
+      state.postponedPlanSigs = {};
       pushSimCache = {};
       levelSimCache = {};
       upgradeRoiCache = {};

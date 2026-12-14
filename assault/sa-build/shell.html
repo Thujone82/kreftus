@@ -1832,6 +1832,110 @@
       color: var(--buy);
       font-weight: 600;
     }
+    .sp-item.neg-impact {
+      border-color: rgba(244, 63, 94, 0.52);
+      background: color-mix(in srgb, var(--sell) 9%, var(--surface-2));
+    }
+    .sp-neg-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--sell);
+      font-weight: 650;
+    }
+    .sp-swap-marker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px dashed rgba(45, 206, 137, 0.6);
+      background: color-mix(in srgb, var(--buy) 11%, var(--surface-2));
+      color: var(--buy);
+      font-size: 11.5px;
+      font-weight: 650;
+      list-style: none;
+    }
+    .sp-swap-marker.is-end {
+      border-color: rgba(96, 165, 250, 0.45);
+      background: color-mix(in srgb, var(--info) 9%, var(--surface-2));
+      color: var(--info);
+    }
+    .sp-swap-marker-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .sp-swap-marker-rate {
+      font-family: var(--mono);
+      font-size: 11px;
+      opacity: 0.95;
+      white-space: nowrap;
+    }
+    .swap-timing-row {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .swap-timing-row strong { color: var(--text); }
+    .adv-intel-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .adv-intel-stack:empty { display: none; }
+    .adv-intel-banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      border-radius: 9px;
+      font-size: 12px;
+      line-height: 1.45;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+    }
+    .adv-intel-banner.warn {
+      border-color: rgba(244, 63, 94, 0.52);
+      background: color-mix(in srgb, var(--sell) 10%, var(--surface-2));
+    }
+    .adv-intel-banner.swap {
+      border-color: rgba(45, 206, 137, 0.52);
+      background: color-mix(in srgb, var(--buy) 10%, var(--surface-2));
+    }
+    .adv-intel-banner.info {
+      border-color: rgba(96, 165, 250, 0.45);
+      background: color-mix(in srgb, var(--info) 9%, var(--surface-2));
+    }
+    .adv-intel-body {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+    .adv-intel-body svg {
+      width: 15px;
+      height: 15px;
+      flex: 0 0 auto;
+      margin-top: 2px;
+    }
+    .adv-intel-banner.warn .adv-intel-body svg { color: var(--sell); }
+    .adv-intel-banner.swap .adv-intel-body svg { color: var(--buy); }
+    .adv-intel-banner.info .adv-intel-body svg { color: var(--info); }
     .sp-num {
       width: 20px;
       height: 20px;
