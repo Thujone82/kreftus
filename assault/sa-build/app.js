@@ -3055,13 +3055,115 @@ var ONE_TIMER_MILESTONES = [
     });
   }
 
+  function stepDependencyChain(st) {
+    if (!st) return null;
+    if (st.kind === "contract" || st.kind === "missing") {
+      return { chain: "item:" + (st.key || ""), rank: 0, from: 0, to: 1 };
+    }
+    if (st.kind === "level") {
+      var lFrom = Number(st.from || 0);
+      var lTo = st.to != null ? Number(st.to) : (lFrom + 1);
+      return { chain: "item:" + (st.key || ""), rank: 1, from: lFrom, to: lTo };
+    }
+    if (st.kind === "ringUnlock") {
+      return { chain: "ring", rank: 0, from: 0, to: 1 };
+    }
+    if (st.kind === "ring") {
+      var rFrom = Number(st.from || 0);
+      var rTo = st.to != null ? Number(st.to) : (rFrom + 1);
+      return { chain: "ring", rank: 1, from: rFrom, to: rTo };
+    }
+    if (st.kind === "limbs") {
+      var lmFrom = Number(st.from || 0);
+      var lmTo = st.to != null ? Number(st.to) : (lmFrom + 1);
+      return { chain: "limbs", rank: 1, from: lmFrom, to: lmTo };
+    }
+    return null;
+  }
+
+  function stepMustPrecede(a, b) {
+    var ca = stepDependencyChain(a);
+    var cb = stepDependencyChain(b);
+    if (!ca || !cb || ca.chain !== cb.chain) return false;
+    if (ca.rank !== cb.rank) return ca.rank < cb.rank;
+    if (ca.from !== cb.from) return ca.from < cb.from;
+    return ca.to < cb.to;
+  }
+
+  function enforceStepDependencies(steps) {
+    if (!steps || steps.length <= 1) return steps || [];
+    var done = [];
+    var pending = [];
+    for (var i = 0; i < steps.length; i++) {
+      if (steps[i] && steps[i].completed) done.push(steps[i]);
+      else if (steps[i]) pending.push(steps[i]);
+    }
+    var groups = {};
+    for (var pi = 0; pi < pending.length; pi++) {
+      var info = stepDependencyChain(pending[pi]);
+      if (!info) continue;
+      if (!groups[info.chain]) groups[info.chain] = { indices: [], items: [] };
+      groups[info.chain].indices.push(pi);
+      groups[info.chain].items.push(pending[pi]);
+    }
+    var out = pending.slice();
+    Object.keys(groups).forEach(function (chain) {
+      var g = groups[chain];
+      if (g.indices.length <= 1) return;
+      g.items.sort(function (a, b) {
+        var ca = stepDependencyChain(a);
+        var cb = stepDependencyChain(b);
+        if (ca.rank !== cb.rank) return ca.rank - cb.rank;
+        if (ca.from !== cb.from) return ca.from - cb.from;
+        return ca.to - cb.to;
+      });
+      for (var gi = 0; gi < g.indices.length; gi++) {
+        out[g.indices[gi]] = g.items[gi];
+      }
+    });
+    return done.concat(out);
+  }
+
+  function validReorderBounds(steps, fromIdx) {
+    if (!steps || fromIdx == null || fromIdx < 0 || fromIdx >= steps.length) {
+      return { minIdx: fromIdx, maxIdx: fromIdx, blockingPrereq: null, blockingDep: null };
+    }
+    var moved = steps[fromIdx];
+    if (!moved || moved.completed) {
+      return { minIdx: fromIdx, maxIdx: fromIdx, blockingPrereq: null, blockingDep: null };
+    }
+    var remaining = steps.slice();
+    remaining.splice(fromIdx, 1);
+    var minIdx = 0;
+    for (var di = 0; di < remaining.length; di++) {
+      if (remaining[di] && remaining[di].completed) minIdx = di + 1;
+    }
+    var maxIdx = remaining.length;
+    var blockingPrereq = null;
+    var blockingDep = null;
+    for (var i = 0; i < remaining.length; i++) {
+      var other = remaining[i];
+      if (!other || other.completed) continue;
+      if (stepMustPrecede(other, moved) && (i + 1) > minIdx) {
+        minIdx = i + 1;
+        blockingPrereq = other;
+      }
+      if (stepMustPrecede(moved, other) && i < maxIdx) {
+        maxIdx = i;
+        blockingDep = other;
+      }
+    }
+    if (maxIdx < minIdx) maxIdx = minIdx;
+    return { minIdx: minIdx, maxIdx: maxIdx, blockingPrereq: blockingPrereq, blockingDep: blockingDep };
+  }
+
   function applyStepOrder(level, build, steps) {
     if (!build || !steps || steps.length <= 1) return steps;
     var saved = getSavedStepOrder(level, build);
-    if (!saved || !saved.length) return sortSmartSteps(build, steps);
+    if (!saved || !saved.length) return enforceStepDependencies(sortSmartSteps(build, steps));
     var rankMap = {};
     saved.forEach(function (id, idx) { rankMap[id] = idx; });
-    return steps.slice().sort(function (a, b) {
+    var ordered = steps.slice().sort(function (a, b) {
       if (!!a.completed !== !!b.completed) return a.completed ? -1 : 1;
       var ka = stepKey(a);
       var kb = stepKey(b);
@@ -3075,6 +3177,7 @@ var ONE_TIMER_MILESTONES = [
       }
       return 0;
     });
+    return enforceStepDependencies(ordered);
   }
 
   function fillLevels(selected) {
@@ -6439,12 +6542,26 @@ var ONE_TIMER_MILESTONES = [
 
     function commitReorder(fromIdx, toIdx) {
       if (fromIdx == null || toIdx == null || fromIdx === toIdx) return;
-      var stepsCopy = (pick.allSteps || steps).slice();
-      var moved = stepsCopy.splice(fromIdx, 1)[0];
-      stepsCopy.splice(toIdx, 0, moved);
-      var done = stepsCopy.filter(function (s) { return s.completed; });
-      var pending = stepsCopy.filter(function (s) { return !s.completed; });
-      stepsCopy = done.concat(pending);
+      var stepsCopy = (pick.allSteps || []).slice();
+      if (!stepsCopy.length || fromIdx < 0 || fromIdx >= stepsCopy.length) return;
+      var moved = stepsCopy[fromIdx];
+      var bounds = validReorderBounds(stepsCopy, fromIdx);
+      var clampedTo = toIdx;
+      if (clampedTo < bounds.minIdx) {
+        clampedTo = bounds.minIdx;
+        if (bounds.blockingPrereq) {
+          toast(stepLabel(moved) + " requires " + stepLabel(bounds.blockingPrereq) + " first");
+        }
+      } else if (clampedTo > bounds.maxIdx) {
+        clampedTo = bounds.maxIdx;
+        if (bounds.blockingDep) {
+          toast(stepLabel(moved) + " must stay before " + stepLabel(bounds.blockingDep));
+        }
+      }
+      if (clampedTo === fromIdx) return;
+      stepsCopy.splice(fromIdx, 1);
+      stepsCopy.splice(clampedTo, 0, moved);
+      stepsCopy = enforceStepDependencies(stepsCopy);
       var keys = stepsCopy.map(stepKey);
       state.lastSimulatedStepsSig = null;
       saveStepOrder(state.level, pick.build, keys);
@@ -6496,7 +6613,9 @@ var ONE_TIMER_MILESTONES = [
       if (dragFromIdx == null) return;
       ev.preventDefault();
       if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
-      var overIdx = closestItemIndex(ev.clientY);
+      var rawOverIdx = closestItemIndex(ev.clientY);
+      var bounds = validReorderBounds(pick.allSteps, dragFromIdx);
+      var overIdx = rawOverIdx != null ? Math.max(bounds.minIdx, Math.min(bounds.maxIdx, rawOverIdx)) : null;
       items.forEach(function (it) {
         var idx = Number(it.getAttribute("data-step-idx"));
         it.classList.toggle("drag-over", idx === overIdx && idx !== dragFromIdx);
@@ -6578,11 +6697,13 @@ var ONE_TIMER_MILESTONES = [
         touchDragEl.style.zIndex = "40";
         touchDragEl.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.55)";
 
-        var overIdx = closestSlotIndex(touch.clientY);
-        touchOverIdx = overIdx;
+        var rawOverIdx = closestSlotIndex(touch.clientY);
+        touchOverIdx = rawOverIdx;
+        var tBounds = validReorderBounds(pick.allSteps, touchFromIdx);
+        var visOverIdx = rawOverIdx != null ? Math.max(tBounds.minIdx, Math.min(tBounds.maxIdx, rawOverIdx)) : null;
         items.forEach(function (it) {
           var idx = Number(it.getAttribute("data-step-idx"));
-          it.classList.toggle("drag-over", idx === overIdx && idx !== touchFromIdx);
+          it.classList.toggle("drag-over", idx === visOverIdx && idx !== touchFromIdx);
         });
       }
     }
