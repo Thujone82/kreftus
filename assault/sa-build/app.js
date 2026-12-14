@@ -5939,14 +5939,7 @@ var ONE_TIMER_MILESTONES = [
           if (subEls && subEls[pi]) {
             var subText = subEls[pi].textContent || "";
             if (!subText.includes("Sim:")) {
-              var negEl = subEls[pi].querySelector ? subEls[pi].querySelector(".sp-neg-tag") : null;
-              var simSpan = document.createElement ? document.createElement("span") : null;
-              if (simSpan && negEl) {
-                simSpan.textContent = " · Sim: " + prettify(pst._stepRate) + "/s";
-                subEls[pi].insertBefore(simSpan, negEl);
-              } else {
-                subEls[pi].textContent = subText + " · Sim: " + prettify(pst._stepRate) + "/s";
-              }
+              subEls[pi].textContent = subText + " · Sim: " + prettify(pst._stepRate) + "/s";
             }
           }
         }
@@ -6158,6 +6151,24 @@ var ONE_TIMER_MILESTONES = [
     return a;
   }
 
+  function formatBatchCostSummary(dust, shards) {
+    var parts = [];
+    if (dust > 0) parts.push(prettify(dust) + " dust");
+    if (shards > 0) parts.push(prettify(shards) + " shards");
+    return parts.join(" + ");
+  }
+
+  function formatNegTagText(neg) {
+    if (!neg) return "";
+    if (neg.batchResolved && neg.holdUntilLabel) {
+      return "⚠ Hold & save · Buying early drops rate -" + neg.pctDrop.toFixed(1) + "% (" +
+        prettify(neg.preRate) + "/s → " + prettify(neg.postRate) + "/s) — buy with " +
+        neg.holdUntilLabel + (neg.swapAtBreakout ? " & swap" : "");
+    }
+    return "⚠ -" + neg.pctDrop.toFixed(1) + "% Dust/s (" + prettify(neg.preRate) + "/s → " +
+      prettify(neg.postRate) + "/s) · Postponed/Hold";
+  }
+
   function renderSwapMarkerHtml(swapPoint, targetName) {
     if (!swapPoint) return "";
     var isEnd = swapPoint.type === "end";
@@ -6166,7 +6177,9 @@ var ONE_TIMER_MILESTONES = [
     if (swapPoint.type === "now") {
       label = "Swap to " + (targetName || "target") + " now (already outperforms current loadout)";
     } else if (swapPoint.type === "afterStep") {
-      label = "Best point to swap to " + (targetName || "target") + " loadout";
+      label = (swapPoint.batchLabels && swapPoint.batchLabels.length > 1)
+        ? ("Buy batch & swap to " + (targetName || "target") + " loadout")
+        : ("Best point to swap to " + (targetName || "target") + " loadout");
     } else {
       label = "Keep current loadout until plan completes, then swap to " + (targetName || "target");
     }
@@ -6174,9 +6187,18 @@ var ONE_TIMER_MILESTONES = [
       ? (prettify(swapPoint.fromRate) + "/s → " + prettify(swapPoint.toRate) + "/s" +
          (swapPoint.gainPct >= 1 ? (" (+" + Math.round(swapPoint.gainPct) + "%)") : ""))
       : (swapPoint.toRate > 0 ? (prettify(swapPoint.toRate) + "/s") : "");
+    var subHtml = "";
+    if (swapPoint.batchLabels && swapPoint.batchLabels.length > 1) {
+      var costStr = formatBatchCostSummary(swapPoint.batchCostDust || 0, swapPoint.batchCostShards || 0);
+      var savePrefix = swapPoint.saveAfterLabel ? ("Save after " + swapPoint.saveAfterLabel) : "Hold & save";
+      subHtml = "<div class='sp-swap-marker-sub'>" + esc(savePrefix) + " &amp; buy <b>" +
+        esc(swapPoint.batchLabels.join(" + ")) + "</b> together" +
+        (costStr ? (" (" + esc(costStr) + ")") : "") + ", then swap.</div>";
+    }
     return "<li class='" + cls + "' data-swap-marker='1'>" +
       "<span class='sp-swap-marker-left'>" + ICONS.target + "<span>" + esc(label) + "</span></span>" +
       (rateStr ? ("<span class='sp-swap-marker-rate'>" + esc(rateStr) + "</span>") : "") +
+      subHtml +
       "</li>";
   }
 
@@ -6190,6 +6212,13 @@ var ONE_TIMER_MILESTONES = [
     if (sp.type === "now") {
       return "<span class='pill sm buy'>" + ICONS.target + " Optimal Swap: Now</span>" +
         "<span>Swapping to <strong>" + tgt + "</strong> right away increases dust/s" + ratePart + ".</span>";
+    }
+    if (sp.type === "afterStep" && sp.batchLabels && sp.batchLabels.length > 1) {
+      var batchCostStr = formatBatchCostSummary(sp.batchCostDust || 0, sp.batchCostShards || 0);
+      return "<span class='pill sm buy'>" + ICONS.target + " Optimal Swap: Save &amp; Batch</span>" +
+        "<span>" + (sp.saveAfterLabel ? ("Save after <strong>" + esc(sp.saveAfterLabel) + "</strong>") : "Hold &amp; save") +
+        " until you afford <strong>" + esc(sp.batchLabels.join(" + ")) + "</strong>" +
+        (batchCostStr ? (" (" + esc(batchCostStr) + ")") : "") + ", then swap" + ratePart + ".</span>";
     }
     if (sp.type === "afterStep" && sp.afterStepLabel) {
       return "<span class='pill sm buy'>" + ICONS.target + " Optimal Swap: After Step</span>" +
@@ -6216,6 +6245,19 @@ var ONE_TIMER_MILESTONES = [
             "</div>" +
           "</div>"
         );
+      } else if (sp.type === "afterStep" && sp.batchLabels && sp.batchLabels.length > 1) {
+        var bCostTxt = formatBatchCostSummary(sp.batchCostDust || 0, sp.batchCostShards || 0);
+        out.push(
+          "<div class='adv-intel-banner swap'>" +
+            "<div class='adv-intel-body'>" + ICONS.target +
+            "<div><strong>Best Swap Strategy (Hold &amp; Batch):</strong> " +
+            (sp.saveAfterLabel ? ("Save after <b>" + esc(sp.saveAfterLabel) + "</b> (<b>" + prettify(sp.fromRate) + "/s</b>)") : ("Hold at <b>" + prettify(sp.fromRate) + "/s</b>")) +
+            " until you can afford <b>" + esc(sp.batchLabels.join(" + ")) + "</b>" +
+            (bCostTxt ? (" (<b>" + esc(bCostTxt) + "</b>)") : "") +
+            ", then buy together &amp; swap to <b>" + esc(analysis.targetName) + "</b>" + rateTxt + ".</div>" +
+            "</div>" +
+          "</div>"
+        );
       } else if (sp.type === "afterStep" && sp.afterStepLabel) {
         out.push(
           "<div class='adv-intel-banner info'>" +
@@ -6228,11 +6270,12 @@ var ONE_TIMER_MILESTONES = [
     }
 
     var negs = analysis.negAlerts || [];
-    if (negs.length > 0) {
+    var unbatchedNegs = negs.filter(function (n) { return !n.batchResolved; });
+    if (unbatchedNegs.length > 0) {
       var activeKey = pick.step ? stepKey(pick.step) : null;
-      var activeNeg = activeKey ? negs.find(function (n) { return n.stepKey === activeKey; }) : null;
+      var activeNeg = activeKey ? unbatchedNegs.find(function (n) { return n.stepKey === activeKey; }) : null;
       var negKeyMap = {};
-      negs.forEach(function (n) { negKeyMap[n.stepKey] = true; });
+      unbatchedNegs.forEach(function (n) { negKeyMap[n.stepKey] = true; });
       var pendingSteps = (pick.allSteps || []).filter(function (s) { return s && !s.completed; });
       var postCheck = postponeNegativeStepsInOrder(pendingSteps, negKeyMap);
       var showPostponeBtn = postCheck.changed && hasCustomStepOrder(state.level, pick.build);
@@ -6246,13 +6289,13 @@ var ONE_TIMER_MILESTONES = [
           prettify(activeNeg.preRate) + "/s</b> to <b>" + prettify(activeNeg.postRate) + "/s</b> (<b>-" + activeNeg.pctDrop.toFixed(1) + "%</b>). " +
           (analysis.hasSwaps ? ("Consider holding dust until ready to swap to <b>" + esc(analysis.targetName) + "</b>.") : "Postponing it avoids slowing down other upgrades.");
       } else {
-        var lbls = negs.map(function (n) {
+        var lbls = unbatchedNegs.map(function (n) {
           return esc(n.label) + " (-" + n.pctDrop.toFixed(1) + "%)";
         }).join(", ");
         var wasAuto = analysis.postponedKeys && analysis.postponedKeys.length > 0;
-        msgHtml = "<strong>Negative-Income Upgrade" + (negs.length > 1 ? "s" : "") + (wasAuto ? " Postponed" : " Detected") + ":</strong> " +
-          lbls + " reduce" + (negs.length === 1 ? "s" : "") + " current loadout dust/s and " +
-          (wasAuto ? ((negs.length === 1 ? "was" : "were") + " automatically moved to the end of the plan.") : "should wait until needed for the swap.");
+        msgHtml = "<strong>Negative-Income Upgrade" + (unbatchedNegs.length > 1 ? "s" : "") + (wasAuto ? " Postponed" : " Detected") + ":</strong> " +
+          lbls + " reduce" + (unbatchedNegs.length === 1 ? "s" : "") + " current loadout dust/s and " +
+          (wasAuto ? ((unbatchedNegs.length === 1 ? "was" : "were") + " automatically moved to the end of the plan.") : "should wait until needed for the swap.");
       }
 
       out.push(
@@ -6261,6 +6304,18 @@ var ONE_TIMER_MILESTONES = [
           btnHtml +
         "</div>"
       );
+    } else if (negs.length > 0 && !(sp && sp.batchLabels && sp.batchLabels.length > 1)) {
+      var batchNegs = negs.filter(function (n) { return n.batchResolved && n.holdUntilLabel; });
+      if (batchNegs.length > 0) {
+        var firstB = batchNegs[0];
+        out.push(
+          "<div class='adv-intel-banner warn'>" +
+            "<div class='adv-intel-body'>" + ICONS.warn +
+            "<div><strong>Hold &amp; Save Recommended:</strong> Buying <b>" + esc(firstB.label) + "</b> early drops dust/s by <b>-" + firstB.pctDrop.toFixed(1) + "%</b> (<b>" + prettify(firstB.preRate) + "/s → " + prettify(firstB.postRate) + "/s</b>). Save until you can buy <b>" + esc(firstB.holdUntilLabel) + "</b> together.</div>" +
+            "</div>" +
+          "</div>"
+        );
+      }
     }
     return out.join("");
   }
@@ -6319,16 +6374,16 @@ var ONE_TIMER_MILESTONES = [
       }
       var neg = st._negImpact || negByKey[sk] || null;
       el.classList.toggle("neg-impact", !st.completed && !!neg);
-      var subEl = el.querySelector(".sp-sub");
-      if (subEl) {
-        var oldNegTag = subEl.querySelector(".sp-neg-tag");
+      var mainEl = el.querySelector(".sp-main");
+      if (mainEl) {
+        var oldNegTag = mainEl.querySelector(".sp-neg-tag");
         if (!st.completed && neg) {
-          var negTxt = " · ⚠ -" + neg.pctDrop.toFixed(1) + "% Dust/s (Postponed/Hold)";
+          var negTxt = formatNegTagText(neg);
           if (!oldNegTag && document.createElement) {
-            var tagSpan = document.createElement("span");
-            tagSpan.className = "sp-neg-tag";
-            tagSpan.textContent = negTxt;
-            subEl.appendChild(tagSpan);
+            var tagDiv = document.createElement("div");
+            tagDiv.className = "sp-neg-tag";
+            tagDiv.textContent = negTxt;
+            mainEl.appendChild(tagDiv);
           } else if (oldNegTag && oldNegTag.textContent !== negTxt) {
             oldNegTag.textContent = negTxt;
           }
@@ -6459,24 +6514,32 @@ var ONE_TIMER_MILESTONES = [
     var swapPoint = null;
     var hasSwapped = false;
     var negAlerts = [];
+    var peakRate = currentRate;
+    var peakStepLabel = null;
+    var holdBatch = [];
 
     if (hasSwaps && build) {
       var swapCfg0 = buildTargetSwapConfig(build, currentCfg, delta);
       if (swapCfg0) {
         var swMet0 = simStepMetrics(fightLevel, swapCfg0);
-        if (swMet0.dustPs > currentRate * 1.015) {
+        if (swMet0.dustPs > peakRate * 1.015) {
           swapPoint = {
             type: "now",
             afterStepKey: null,
             afterStepLabel: null,
-            fromRate: currentRate,
+            fromRate: peakRate,
             toRate: swMet0.dustPs,
-            gain: swMet0.dustPs - currentRate,
-            gainPct: currentRate > 0 ? (((swMet0.dustPs - currentRate) / currentRate) * 100) : 100
+            gain: swMet0.dustPs - peakRate,
+            gainPct: peakRate > 0 ? (((swMet0.dustPs - peakRate) / peakRate) * 100) : 100,
+            saveAfterLabel: null,
+            batchLabels: [],
+            batchCostDust: 0,
+            batchCostShards: 0
           };
           hasSwapped = true;
           currentCfg = swapCfg0;
           currentRate = swMet0.dustPs;
+          peakRate = swMet0.dustPs;
           currentEffK = swMet0.effSecPerKill;
         }
       }
@@ -6493,23 +6556,49 @@ var ONE_TIMER_MILESTONES = [
           if (finalSwapCfg) {
             var finalSwMet = simStepMetrics(fightLevel, finalSwapCfg);
             var lastStep = pending[pending.length - 1];
+            var endRateBase = peakRate > 0 ? peakRate : currentRate;
+            var endBatchLabels = [];
+            var endBatchDust = 0;
+            var endBatchShards = 0;
+            if (holdBatch.length > 0 && finalSwMet.dustPs > endRateBase * 1.015) {
+              for (var ebi = 0; ebi < holdBatch.length; ebi++) {
+                var ehs = holdBatch[ebi];
+                endBatchLabels.push(stepLabel(ehs));
+                if (ehs.shards) endBatchShards += (ehs.cost || 0);
+                else endBatchDust += (ehs.cost || 0);
+                if (ehs.after && ehs.after.cost) {
+                  if (ehs.after.shards) endBatchShards += ehs.after.cost;
+                  else endBatchDust += ehs.after.cost;
+                }
+                if (ehs._negImpact) {
+                  ehs._negImpact.holdUntilLabel = lastStep ? stepLabel(lastStep) : "swap";
+                  ehs._negImpact.batchResolved = true;
+                  ehs._negImpact.swapAtBreakout = true;
+                }
+              }
+            }
             swapPoint = {
               type: "end",
               afterStepKey: lastStep ? stepKey(lastStep) : null,
               afterStepLabel: lastStep ? stepLabel(lastStep) : null,
-              fromRate: currentRate,
+              fromRate: endRateBase,
               toRate: finalSwMet.dustPs,
-              gain: finalSwMet.dustPs - currentRate,
-              gainPct: currentRate > 0 ? (((finalSwMet.dustPs - currentRate) / currentRate) * 100) : 0
+              gain: finalSwMet.dustPs - endRateBase,
+              gainPct: endRateBase > 0 ? (((finalSwMet.dustPs - endRateBase) / endRateBase) * 100) : 0,
+              saveAfterLabel: endBatchLabels.length ? peakStepLabel : null,
+              batchLabels: endBatchLabels,
+              batchCostDust: endBatchDust,
+              batchCostShards: endBatchShards
             };
           }
         }
 
+        var unbatchedNegs = negAlerts.filter(function (n) { return !n.batchResolved; });
         var postponeSig = fightLevel + "|" + bId + "|" + pending.map(stepKey).sort().join(";");
-        if (negAlerts.length > 0 && pending.length > 1 && build && !hasCustomStepOrder(planLevel, build)) {
+        if (unbatchedNegs.length > 0 && pending.length > 1 && build && !hasCustomStepOrder(planLevel, build)) {
           if (!state.postponedPlanSigs[postponeSig]) {
             var negMap = {};
-            negAlerts.forEach(function (n) { negMap[n.stepKey] = true; });
+            unbatchedNegs.forEach(function (n) { negMap[n.stepKey] = true; });
             var postRes = postponeNegativeStepsInOrder(pending, negMap);
             if (postRes.changed) {
               state.postponedPlanSigs[postponeSig] = { postponedKeys: postRes.postponedKeys };
@@ -6577,9 +6666,10 @@ var ONE_TIMER_MILESTONES = [
       }
 
       var st = pending[stepIdx];
-      var preRate = currentRate;
+      var preCombatRate = currentRate;
+      var holdRate = Math.max(currentRate, peakRate);
       var preEffK = currentEffK;
-      st._stepRate = currentRate;
+      st._stepRate = holdRate;
       st._negImpact = null;
       st._swapAfter = null;
 
@@ -6610,52 +6700,106 @@ var ONE_TIMER_MILESTONES = [
         if (currentCfg.bonuses) currentCfg.bonuses.Extra_Limbs = lNext;
       }
 
-      if (affectsCombat) {
-        var stepMet = simStepMetrics(fightLevel, currentCfg);
-        if (stepMet.dustPs > 0) {
-          var improvesPushSpeed = (mode === "push") && isFinite(preEffK) && isFinite(stepMet.effSecPerKill) && (stepMet.effSecPerKill < preEffK - 0.05);
-          if (preRate > 0 && stepMet.dustPs < preRate * 0.985 && !improvesPushSpeed) {
-            var negInfo = {
-              stepKey: stepKey(st),
-              label: stepLabel(st),
-              preRate: preRate,
-              postRate: stepMet.dustPs,
-              deltaRate: stepMet.dustPs - preRate,
-              pctDrop: (1 - (stepMet.dustPs / preRate)) * 100,
-              onSwapped: hasSwapped
-            };
-            st._negImpact = negInfo;
-            negAlerts.push(negInfo);
+      var stepMet = affectsCombat ? simStepMetrics(fightLevel, currentCfg) : null;
+      var candSwMet = null;
+      var candSwapCfg = null;
+      if (hasSwaps && !hasSwapped && build) {
+        candSwapCfg = buildTargetSwapConfig(build, currentCfg, delta);
+        if (candSwapCfg) {
+          candSwMet = simStepMetrics(fightLevel, candSwapCfg);
+        }
+      }
+
+      // Compare target loadout against peak sustainable rate (not temporary valley dips)
+      var swapBreakout = !!(candSwMet && candSwMet.dustPs > peakRate * 1.015);
+      if (swapBreakout) {
+        var batchLabels = [];
+        var batchDust = 0;
+        var batchShards = 0;
+        var saveAfterLbl = peakStepLabel;
+        if (holdBatch.length > 0) {
+          var batchSteps = holdBatch.concat([st]);
+          for (var hi = 0; hi < batchSteps.length; hi++) {
+            var hs = batchSteps[hi];
+            batchLabels.push(stepLabel(hs));
+            if (hs.shards) batchShards += (hs.cost || 0);
+            else batchDust += (hs.cost || 0);
+            if (hs.after && hs.after.cost) {
+              if (hs.after.shards) batchShards += hs.after.cost;
+              else batchDust += hs.after.cost;
+            }
           }
+          for (var hbi = 0; hbi < holdBatch.length; hbi++) {
+            if (holdBatch[hbi]._negImpact) {
+              holdBatch[hbi]._negImpact.holdUntilLabel = stepLabel(st);
+              holdBatch[hbi]._negImpact.batchResolved = true;
+              holdBatch[hbi]._negImpact.swapAtBreakout = true;
+            }
+          }
+        }
+        swapPoint = {
+          type: "afterStep",
+          afterStepKey: stepKey(st),
+          afterStepLabel: stepLabel(st),
+          fromRate: peakRate,
+          toRate: candSwMet.dustPs,
+          gain: candSwMet.dustPs - peakRate,
+          gainPct: peakRate > 0 ? (((candSwMet.dustPs - peakRate) / peakRate) * 100) : 100,
+          saveAfterLabel: saveAfterLbl,
+          batchLabels: batchLabels,
+          batchCostDust: batchDust,
+          batchCostShards: batchShards
+        };
+        st._swapAfter = swapPoint;
+        hasSwapped = true;
+        currentCfg = candSwapCfg;
+        currentRate = candSwMet.dustPs;
+        peakRate = candSwMet.dustPs;
+        peakStepLabel = stepLabel(st);
+        currentEffK = candSwMet.effSecPerKill;
+        holdBatch = [];
+      } else if (affectsCombat && stepMet && stepMet.dustPs > 0) {
+        var improvesPushSpeed = (mode === "push") && isFinite(preEffK) && isFinite(stepMet.effSecPerKill) && (stepMet.effSecPerKill < preEffK - 0.05);
+        if (preCombatRate > 0 && stepMet.dustPs < preCombatRate * 0.985 && !improvesPushSpeed) {
+          var negInfo = {
+            stepKey: stepKey(st),
+            label: stepLabel(st),
+            preRate: preCombatRate,
+            postRate: stepMet.dustPs,
+            deltaRate: stepMet.dustPs - preCombatRate,
+            pctDrop: (1 - (stepMet.dustPs / preCombatRate)) * 100,
+            onSwapped: hasSwapped,
+            holdUntilLabel: null,
+            batchResolved: false,
+            swapAtBreakout: false
+          };
+          st._negImpact = negInfo;
+          negAlerts.push(negInfo);
+          holdBatch.push(st);
           currentRate = stepMet.dustPs;
           currentEffK = stepMet.effSecPerKill;
-        }
-      }
-
-      if (hasSwaps && !hasSwapped && build) {
-        var candSwapCfg = buildTargetSwapConfig(build, currentCfg, delta);
-        if (candSwapCfg) {
-          var candSwMet = simStepMetrics(fightLevel, candSwapCfg);
-          if (candSwMet.dustPs > currentRate * 1.015) {
-            swapPoint = {
-              type: "afterStep",
-              afterStepKey: stepKey(st),
-              afterStepLabel: stepLabel(st),
-              fromRate: currentRate,
-              toRate: candSwMet.dustPs,
-              gain: candSwMet.dustPs - currentRate,
-              gainPct: currentRate > 0 ? (((candSwMet.dustPs - currentRate) / currentRate) * 100) : 100
-            };
-            st._swapAfter = swapPoint;
-            hasSwapped = true;
-            currentCfg = candSwapCfg;
-            currentRate = candSwMet.dustPs;
-            currentEffK = candSwMet.effSecPerKill;
+        } else {
+          if (holdBatch.length > 0 && stepMet.dustPs > peakRate * 1.015 && holdBatch.some(function (h) { return stepMustPrecede(h, st); })) {
+            for (var ri = 0; ri < holdBatch.length; ri++) {
+              if (holdBatch[ri]._negImpact) {
+                holdBatch[ri]._negImpact.holdUntilLabel = stepLabel(st);
+                holdBatch[ri]._negImpact.batchResolved = true;
+              }
+            }
+          }
+          holdBatch = [];
+          currentRate = stepMet.dustPs;
+          currentEffK = stepMet.effSecPerKill;
+          if (stepMet.dustPs >= peakRate) {
+            peakRate = stepMet.dustPs;
+            peakStepLabel = stepLabel(st);
           }
         }
+      } else if (holdBatch.length > 0 && !holdBatch.some(function (h) { return stepMustPrecede(h, st); })) {
+        holdBatch = [];
       }
 
-      st._postRate = currentRate;
+      st._postRate = Math.max(currentRate, peakRate);
       st._postRateLevel = fightLevel;
       stepIdx++;
 
@@ -6925,7 +7069,7 @@ var ONE_TIMER_MILESTONES = [
       }
       var sk = stepKey(st);
       var neg = st._negImpact || negByKey[sk] || null;
-      var negHtml = neg ? ("<span class='sp-neg-tag'> · ⚠ -" + neg.pctDrop.toFixed(1) + "% Dust/s (Postponed/Hold)</span>") : "";
+      var negHtml = neg ? ("<div class='sp-neg-tag'>" + esc(formatNegTagText(neg)) + "</div>") : "";
       var beforeMarker = (sp && sp.type === "now" && idx === completedCount) ? renderSwapMarkerHtml(sp, pick.build && pick.build.n) : "";
       var afterMarker = (sp && ((sp.type === "afterStep" && sp.afterStepKey === sk) || (sp.type === "end" && idx === steps.length - 1)))
         ? renderSwapMarkerHtml(sp, pick.build && pick.build.n)
@@ -6937,7 +7081,8 @@ var ONE_TIMER_MILESTONES = [
         "<span class='sp-num'>" + (idx + 1) + "</span>" +
         "<div class='sp-main'>" +
         "<div class='sp-label " + stepClass(st) + "'>" + iconForStep(st) + "<span>" + esc(stepLabel(st)) + "</span></div>" +
-        ((subLines.length || negHtml) ? "<div class='sp-sub'>" + esc(subLines.join(" · ")) + negHtml + "</div>" : "") +
+        (subLines.length ? "<div class='sp-sub'>" + esc(subLines.join(" · ")) + "</div>" : "") +
+        negHtml +
         "</div>" +
         "<div class='sp-right'>" +
         "<span class='sp-cost'>" + esc(costStr) + "</span>" +
