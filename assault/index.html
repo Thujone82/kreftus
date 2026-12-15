@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#08090c">
-  <meta name="sa-build" content="04c2635f266e">
+  <meta name="sa-build" content="1e73a5f27363">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -1590,6 +1590,22 @@
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
     }
     .next-head svg { width: 18px; height: 18px; flex: none; }
+    .next-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .adv-next-action-btn {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+    .adv-next-action-btn svg {
+      width: 13px;
+      height: 13px;
+      flex: 0 0 auto;
+    }
     .next-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
     .next-meta .pill { max-width: 100%; white-space: normal; line-height: 1.35; }
     .next-why { font-size: 12px; color: var(--muted); line-height: 1.45; }
@@ -8940,6 +8956,7 @@ function createRawAutoBattle(game, u2Mutations) {
     levelModeOverrides: {},
     filters: { ring: true, contract: true, limb: true, hideUnused: false },
     stepOrder: {},
+    nextActionFocus: {},
     lockedPlans: {},
     keepPopoverOpen: false,
     saveLoadedAt: null,
@@ -10817,6 +10834,11 @@ var ONE_TIMER_MILESTONES = [
         var parsedSo = JSON.parse(so);
         if (parsedSo && typeof parsedSo === "object") state.stepOrder = parsedSo;
       }
+      var naf = localStorage.getItem("saPlanner.nextActionFocus");
+      if (naf) {
+        var parsedNaf = JSON.parse(naf);
+        if (parsedNaf && typeof parsedNaf === "object") state.nextActionFocus = parsedNaf;
+      }
       var lp = localStorage.getItem("saPlanner.lockedPlans");
       if (lp) {
         var parsedLp = JSON.parse(lp);
@@ -11747,6 +11769,130 @@ var ONE_TIMER_MILESTONES = [
     }
   }
 
+  function getHoldBatchForPick(pick) {
+    if (!pick || !pick.build) return null;
+    var ana = getMatchingPlanAnalysis(pick.build, state.level);
+    if (ana && ana.hasSwaps && ana.swapPoint && ana.swapPoint.batchLabels && ana.swapPoint.batchLabels.length > 1) {
+      return ana;
+    }
+    return null;
+  }
+
+  function isHoldBatchNextActionActive(pick, analysisOverride) {
+    if (!pick || !pick.build) return false;
+    var ana = analysisOverride || getHoldBatchForPick(pick);
+    if (!ana || !ana.hasSwaps || !ana.swapPoint || !ana.swapPoint.batchLabels || ana.swapPoint.batchLabels.length <= 1) {
+      return false;
+    }
+    var k = planOrderKey(state.level, pick.build);
+    return !!(state.nextActionFocus && state.nextActionFocus[k] === "holdBatch");
+  }
+
+  function shortHoldBatchNote(sp, targetName) {
+    if (!sp || !sp.batchLabels || !sp.batchLabels.length) return "Hold & Batch Swap";
+    var rings = sp.batchLabels.map(function (l) {
+      var m = String(l).match(/^Ring Lv (\d+)\s*→\s*(\d+)$/);
+      return m ? { from: m[1], to: m[2] } : null;
+    });
+    if (rings.every(Boolean)) {
+      return "Batch: Ring " + rings[0].from + " → " + rings[rings.length - 1].to + " & Swap";
+    }
+    return "Batch (" + sp.batchLabels.length + " steps) → " + (targetName || "Swap");
+  }
+
+  function resolveNextActionMetrics(pick, rate, bnk) {
+    if (isHoldBatchNextActionActive(pick)) {
+      var ana = getHoldBatchForPick(pick);
+      var sp = ana.swapPoint;
+      var costDust = sp.batchCostDust || 0;
+      var costShards = sp.batchCostShards || 0;
+      var curDust = bnk ? (bnk.dust || 0) : 0;
+      var curShards = bnk ? (bnk.shards || 0) : 0;
+      var wDust = costDust > 0 ? timeForCost(costDust, false, rate, curDust, curShards) : 0;
+      var wShards = costShards > 0 ? timeForCost(costShards, true, rate, curDust, curShards) : 0;
+      var waitB = Math.max(wDust, wShards);
+      var isReadyB = (waitB === 0) || (curDust >= costDust && curShards >= costShards);
+      var pctDust = costDust > 0 ? Math.min(100, Math.max(0, (curDust / costDust) * 100)) : 100;
+      var pctShards = costShards > 0 ? Math.min(100, Math.max(0, (curShards / costShards) * 100)) : 100;
+      var pctB = (costDust > 0 && costShards > 0) ? Math.min(pctDust, pctShards) : (costShards > 0 ? pctShards : pctDust);
+      if (isReadyB) pctB = 100;
+      var pctTxtB = (isReadyB || pctB >= 99.95) ? "100%" : (pctB.toFixed(pctB >= 10 ? 0 : 1) + "%");
+      var isShB = costShards > 0 && (costDust === 0 || wShards >= wDust);
+      var actNoteB = shortHoldBatchNote(sp, ana.targetName);
+      var costSum = formatBatchCostSummary(costDust, costShards);
+      var batchStepsList = sp.batchLabels.join(" + ");
+      var etaStrB = fmtLocalEta(waitB);
+      var titleReadyB = "Next Action Ready (Hold & Batch)!\nBatch: " + batchStepsList +
+        (costSum ? ("\nCombined cost: " + costSum) : "") +
+        "\nBuy together & swap to " + (ana.targetName || "target") + " now!";
+      var curFundsStr = costDust > 0 && costShards > 0
+        ? (prettify(curDust) + " dust / " + prettify(curShards) + " shards")
+        : (isShB ? (prettify(curShards) + " shards") : (prettify(curDust) + " dust"));
+      var titleWaitB = "Next Action (Hold & Batch): " + batchStepsList +
+        (costSum ? ("\nCombined cost: " + costSum) : "") +
+        "\nCurrent bank: " + curFundsStr + " (" + pctTxtB + ")" +
+        "\nAvailable at: " + etaStrB + " (" + fmtTime(waitB) + " at " + prettify(rate) + "/s)";
+      return {
+        isBatch: true,
+        actNote: actNoteB,
+        isSh: isShB,
+        wait: waitB,
+        isReady: isReadyB,
+        pct: pctB,
+        pctTxt: pctTxtB,
+        titleReady: titleReadyB,
+        titleWait: titleWaitB
+      };
+    }
+
+    var s = pick.step;
+    var actNote = nextActionNote(s);
+    var rawCost = s.cost || 0;
+    var isSh = !!s.shards;
+    var curFunds = isSh ? (bnk.shards || 0) : (bnk.dust || 0);
+    var wait = timeForCost(rawCost, isSh, rate, bnk.dust, bnk.shards);
+    var isReady = (wait === 0) || (rawCost <= 0) || (curFunds >= rawCost);
+    var pct = rawCost > 0 ? Math.min(100, Math.max(0, (curFunds / rawCost) * 100)) : 100;
+    var pctTxt = (isReady || pct >= 99.95) ? "100%" : (pct.toFixed(pct >= 10 ? 0 : 1) + "%");
+    var titleReady = "Next Action Ready!\nAction: " + actNote +
+      (rawCost > 0 ? ("\nCost: " + prettify(rawCost) + (isSh ? " shards" : " dust")) : "") +
+      "\nAffordable now with your bank!";
+    var titleWait = "Next Action: " + actNote +
+      "\nCost: " + prettify(rawCost) + (isSh ? " shards" : " dust") +
+      "\nCurrent bank: " + prettify(curFunds) + (isSh ? " shards" : " dust") + " (" + pctTxt + ")" +
+      "\nAvailable at: " + fmtLocalEta(wait) + " (" + fmtTime(wait) + " at " + prettify(rate) + "/s)";
+    return {
+      isBatch: false,
+      actNote: actNote,
+      isSh: isSh,
+      wait: wait,
+      isReady: isReady,
+      pct: pct,
+      pctTxt: pctTxt,
+      titleReady: titleReady,
+      titleWait: titleWait
+    };
+  }
+
+  window.saSetNextActionFocus = function (mode) {
+    var pick = state._cachedPick;
+    if (!pick || !pick.build) return;
+    var k = planOrderKey(state.level, pick.build);
+    if (!state.nextActionFocus) state.nextActionFocus = {};
+    if (mode === "holdBatch") {
+      state.nextActionFocus[k] = "holdBatch";
+      toast("Next Action set to Hold & Batch");
+    } else {
+      delete state.nextActionFocus[k];
+      toast("Next Action switched back to current step");
+    }
+    try { localStorage.setItem("saPlanner.nextActionFocus", JSON.stringify(state.nextActionFocus)); } catch (e) {}
+    var rec = bestRunnable(state.level);
+    var rate = activeDustPs(rec);
+    renderChips(rec, rate);
+    refreshPlanIntelligenceUI();
+  };
+
   function renderNextActionKpi(pick, rate, bnk) {
     if (pick.mode === "completed") {
       var titleComp = "All steps in active plan (" + esc(pick.build.n) + ") are fully unlocked!";
@@ -11762,28 +11908,16 @@ var ONE_TIMER_MILESTONES = [
         '</div>' +
         '</div>';
     }
-    var s = pick.step;
-    if (!s) return "";
-    var actNote = nextActionNote(s);
-    var rawCost = s.cost || 0;
-    var isSh = !!s.shards;
-    var curFunds = isSh ? (bnk.shards || 0) : (bnk.dust || 0);
-    var wait = timeForCost(rawCost, isSh, rate, bnk.dust, bnk.shards);
-    var isReady = (wait === 0) || (rawCost <= 0) || (curFunds >= rawCost);
+    if (!pick.step) return "";
+    var met = resolveNextActionMetrics(pick, rate, bnk);
 
-    var pct = rawCost > 0 ? Math.min(100, Math.max(0, (curFunds / rawCost) * 100)) : 100;
-    var pctTxt = (isReady || pct >= 99.95) ? "100%" : (pct.toFixed(pct >= 10 ? 0 : 1) + "%");
-
-    if (isReady) {
-      var titleReady = "Next Action Ready!\nAction: " + actNote +
-        (rawCost > 0 ? ("\nCost: " + prettify(rawCost) + (isSh ? " shards" : " dust")) : "") +
-        "\nAffordable now with your bank!";
-      return '<div class="kpi tone-buy" id="kpiNextAction" title="' + esc(titleReady) + '">' +
+    if (met.isReady) {
+      return '<div class="kpi tone-buy" id="kpiNextAction" title="' + esc(met.titleReady) + '">' +
         '<div class="kpi-label">' + ICONS.check + '<span>Next Action</span></div>' +
         '<div class="kpi-value val-sm" id="kpiNextActionVal" style="color:var(--buy);">Next Action Ready</div>' +
         '<div class="kpi-note kpi-note-prog">' +
           '<div class="kpi-prog-row">' +
-            '<span class="kpi-prog-action" title="' + esc(actNote) + '">' + esc(actNote) + '</span>' +
+            '<span class="kpi-prog-action" title="' + esc(met.actNote) + '">' + esc(met.actNote) + '</span>' +
             '<span class="kpi-prog-pct" id="kpiNextActionPct" style="color:var(--buy);">100%</span>' +
           '</div>' +
           '<div class="kpi-bar"><span id="kpiNextActionBar" style="width:100%; background:var(--buy);"></span></div>' +
@@ -11791,23 +11925,19 @@ var ONE_TIMER_MILESTONES = [
         '</div>';
     }
 
-    var etaStr = fmtLocalEta(wait);
-    var tone = isSh ? "tone-teal" : "tone-accent";
-    var barBg = isSh ? "var(--teal)" : "var(--accent)";
-    var titleWait = "Next Action: " + actNote +
-      "\nCost: " + prettify(rawCost) + (isSh ? " shards" : " dust") +
-      "\nCurrent bank: " + prettify(curFunds) + (isSh ? " shards" : " dust") + " (" + pctTxt + ")" +
-      "\nAvailable at: " + etaStr + " (" + fmtTime(wait) + " at " + prettify(rate) + "/s)";
+    var etaStr = fmtLocalEta(met.wait);
+    var tone = met.isSh ? "tone-teal" : "tone-accent";
+    var barBg = met.isSh ? "var(--teal)" : "var(--accent)";
 
-    return '<div class="kpi ' + tone + '" id="kpiNextAction" title="' + esc(titleWait) + '">' +
+    return '<div class="kpi ' + tone + '" id="kpiNextAction" title="' + esc(met.titleWait) + '">' +
       '<div class="kpi-label">' + ICONS.clock + '<span>Next Action</span></div>' +
       '<div class="kpi-value" id="kpiNextActionVal">' + esc(etaStr) + '</div>' +
       '<div class="kpi-note kpi-note-prog">' +
         '<div class="kpi-prog-row">' +
-          '<span class="kpi-prog-action" title="' + esc(actNote) + '">' + esc(actNote) + '</span>' +
-          '<span class="kpi-prog-pct" id="kpiNextActionPct">' + esc(pctTxt) + '</span>' +
+          '<span class="kpi-prog-action" title="' + esc(met.actNote) + '">' + esc(met.actNote) + '</span>' +
+          '<span class="kpi-prog-pct" id="kpiNextActionPct">' + esc(met.pctTxt) + '</span>' +
         '</div>' +
-        '<div class="kpi-bar"><span id="kpiNextActionBar" style="width:' + pct.toFixed(1) + '%; background:' + barBg + ';"></span></div>' +
+        '<div class="kpi-bar"><span id="kpiNextActionBar" style="width:' + met.pct.toFixed(1) + '%; background:' + barBg + ';"></span></div>' +
       '</div>' +
       '</div>';
   }
@@ -14651,8 +14781,12 @@ var ONE_TIMER_MILESTONES = [
             "</div>" +
           "</div>"
         );
-      } else if (sp.type === "afterStep" && sp.batchLabels && sp.batchLabels.length > 1) {
+      } else if ((sp.type === "afterStep" || sp.type === "end") && sp.batchLabels && sp.batchLabels.length > 1) {
         var bCostTxt = formatBatchCostSummary(sp.batchCostDust || 0, sp.batchCostShards || 0);
+        var batchNextActive = isHoldBatchNextActionActive(pick, analysis);
+        var batchBtnHtml = batchNextActive
+          ? ("<span class='pill sm buy adv-next-action-btn' title='Hold &amp; Batch is currently tracked in the Next Action KPI card'>" + ICONS.check + "<span>Next Action</span></span>")
+          : ("<button type='button' class='btn sm ghost adv-next-action-btn' onclick='window.saSetNextActionFocus&&saSetNextActionFocus(\"holdBatch\")' title='Track this Hold &amp; Batch goal in the Next Action KPI card'>" + ICONS.target + "<span>Next Action</span></button>");
         out.push(
           "<div class='adv-intel-banner swap'>" +
             "<div class='adv-intel-body'>" + ICONS.target +
@@ -14662,6 +14796,7 @@ var ONE_TIMER_MILESTONES = [
             (bCostTxt ? (" (<b>" + esc(bCostTxt) + "</b>)") : "") +
             ", then buy together &amp; swap to <b>" + esc(analysis.targetName) + "</b>" + rateTxt + ".</div>" +
             "</div>" +
+            batchBtnHtml +
           "</div>"
         );
       } else if (sp.type === "afterStep" && sp.afterStepLabel) {
@@ -14744,6 +14879,20 @@ var ONE_TIMER_MILESTONES = [
     var alertsEl = $("advIntelAlerts");
     if (alertsEl) {
       alertsEl.innerHTML = renderAdvisorIntelAlertsHtml(analysis, pick);
+    }
+
+    var defNextBtn = $("advDefaultNextActionBtn");
+    var batchActiveNow = !!(pick && pick.build && isHoldBatchNextActionActive(pick, analysis));
+    if (defNextBtn) {
+      defNextBtn.style.display = batchActiveNow ? "" : "none";
+    }
+    if (pick && pick.isLocked && batchActiveNow) {
+      var naActEl = document.querySelector("#kpiNextAction .kpi-prog-action");
+      var desiredBatchNote = shortHoldBatchNote(analysis.swapPoint, analysis.targetName);
+      if (!naActEl || naActEl.textContent !== desiredBatchNote) {
+        var syncRec = bestRunnable(state.level);
+        renderChips(syncRec, activeDustPs(syncRec));
+      }
     }
 
     var listEl = $("spStepList");
@@ -16085,6 +16234,9 @@ var ONE_TIMER_MILESTONES = [
 
     var metaLockPill = pick.isLocked ? ("<span class='pill sm accent' title='Advisor locked to this plan'>" + ICONS.lock + " Plan Locked</span>") : "";
 
+    var matchAnaNext = getMatchingPlanAnalysis(pick.build, state.level);
+    var batchActiveNext = isHoldBatchNextActionActive(pick, matchAnaNext);
+
     el.innerHTML =
       "<div class='next'>" +
       "<div class='next-top'>" +
@@ -16092,7 +16244,10 @@ var ONE_TIMER_MILESTONES = [
       "<div class='next-top-actions'>" + nextSimBtnHtml + lockBtnHtml + badgeHtml + "</div>" +
       "</div>" +
       "<div class='next-action-box'>" +
+      "<div class='next-head-row'>" +
       "<div class='next-head " + stepClass(s) + "'>" + iconForStep(s) + "<span>" + esc(stepLabel(s)) + "</span></div>" +
+      "<button type='button' class='btn sm ghost adv-next-action-btn' id='advDefaultNextActionBtn' onclick='window.saSetNextActionFocus&&saSetNextActionFocus(\"step\")' title='Switch Next Action KPI card back to this default step'" + (batchActiveNext ? "" : " style='display:none;'") + ">" + ICONS.target + "<span>Next Action</span></button>" +
+      "</div>" +
       "<div class='next-meta'>" +
       (costTxt ? "<span class='pill sm accent'>" + (s.shards ? ICONS.gem : ICONS.dust) + " " + esc(costTxt) + "</span>" : "") +
       waitBadge +
@@ -17209,22 +17364,14 @@ var ONE_TIMER_MILESTONES = [
             return;
           }
         } else if (pick.step) {
-          var s = pick.step;
-          var actNote = nextActionNote(s);
-          var rawCost = s.cost || 0;
-          var isSh = !!s.shards;
-          var curFunds = isSh ? (bnk.shards || 0) : (bnk.dust || 0);
-          var wait = timeForCost(rawCost, isSh, rate, bnk.dust, bnk.shards);
-          var isReady = (wait === 0) || (rawCost <= 0) || (curFunds >= rawCost);
-          var pct = rawCost > 0 ? Math.min(100, Math.max(0, (curFunds / rawCost) * 100)) : 100;
-          var pctTxt = (isReady || pct >= 99.95) ? "100%" : (pct.toFixed(pct >= 10 ? 0 : 1) + "%");
+          var met = resolveNextActionMetrics(pick, rate, bnk);
 
           var valEl = $("kpiNextActionVal");
           var actEl = naCard.querySelector(".kpi-prog-action");
           var currentActNote = actEl ? actEl.textContent : "";
           var curIsReady = valEl && valEl.textContent === "Next Action Ready";
 
-          if (currentActNote !== actNote || curIsReady !== isReady) {
+          if (currentActNote !== met.actNote || curIsReady !== met.isReady) {
             renderChips(rec, rate);
             return;
           }
@@ -17232,19 +17379,15 @@ var ONE_TIMER_MILESTONES = [
           var pctEl = $("kpiNextActionPct");
           var barEl = $("kpiNextActionBar");
           if (valEl) {
-            var newEta = fmtLocalEta(wait);
+            var newEta = fmtLocalEta(met.wait);
             if (valEl.textContent !== newEta) {
               valEl.textContent = newEta;
               fitKpiValue(valEl);
             }
           }
-          if (pctEl) pctEl.textContent = pctTxt;
-          if (barEl) barEl.style.width = pct.toFixed(1) + "%";
-          var titleWait = "Next Action: " + actNote +
-            "\nCost: " + prettify(rawCost) + (isSh ? " shards" : " dust") +
-            "\nCurrent bank: " + prettify(curFunds) + (isSh ? " shards" : " dust") + " (" + pctTxt + ")" +
-            "\nAvailable at: " + fmtLocalEta(wait) + " (" + fmtTime(wait) + " at " + prettify(rate) + "/s)";
-          naCard.title = titleWait;
+          if (pctEl) pctEl.textContent = met.pctTxt;
+          if (barEl) barEl.style.width = met.pct.toFixed(1) + "%";
+          naCard.title = met.isReady ? met.titleReady : met.titleWait;
         }
       } else {
         renderChips(rec, rate);
