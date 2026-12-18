@@ -804,6 +804,60 @@ function getRainBlockColor(rainPercent) {
     return "#ff0000"; // red
 }
 
+// Get Rain-page color class for peak precipitation percentage
+function getRainPeakColorClass(percent) {
+    if (percent <= 10) return "precip-low";
+    if (percent <= 33) return "humidity-low";
+    if (percent <= 44) return "humidity-normal";
+    if (percent <= 80) return "precip-medium";
+    return "precip-high";
+}
+
+// Project the next 12 hours of precipitation probability into segmented cells
+function getPrecipOutlook12h(hourlyPeriods, timeZoneId, nowDate = new Date()) {
+    if (!Array.isArray(hourlyPeriods) || hourlyPeriods.length === 0) {
+        return null;
+    }
+
+    const now = nowDate instanceof Date && !isNaN(nowDate.getTime()) ? nowDate : new Date();
+    const nowMs = now.getTime();
+
+    let startIdx = hourlyPeriods.findIndex((p) => {
+        if (!p || !p.endTime) return false;
+        const endMs = new Date(p.endTime).getTime();
+        return !isNaN(endMs) && endMs > nowMs;
+    });
+    if (startIdx < 0) startIdx = 0;
+
+    const slice = hourlyPeriods.slice(startIdx, startIdx + 12);
+    const hours = slice.map((p) => {
+        const rawVal = Number(p?.probabilityOfPrecipitation?.value ?? 0);
+        const percent = Number.isFinite(rawVal) ? Math.max(0, Math.min(100, Math.round(rawVal))) : 0;
+        const color = percent === 0 ? null : getRainBlockColor(percent);
+        let label = '';
+        if (p?.startTime && typeof formatTimeForDisplay === 'function') {
+            const dt = new Date(p.startTime);
+            if (!isNaN(dt.getTime())) {
+                label = formatTimeForDisplay(dt, timeZoneId);
+            }
+        }
+        return { percent, color, label };
+    });
+
+    while (hours.length < 12) {
+        hours.push({ percent: 0, color: null, label: '' });
+    }
+
+    const maxPercent = Math.max(0, ...hours.map((h) => h.percent));
+    const maxColorClass = getRainPeakColorClass(maxPercent);
+
+    return {
+        hours,
+        maxPercent,
+        maxColorClass
+    };
+}
+
 // Get wind direction glyph and color
 function getWindGlyph(windDirection, windSpeed) {
     const directionMap = {

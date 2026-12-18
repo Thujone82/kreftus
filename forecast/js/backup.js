@@ -14,7 +14,7 @@
         'forecastAccentSecondary',
         'forecastShowIrradiance',
         'forecastShowMagicHours',
-        'forecastEnableDayTracking',
+        'forecastEnablePrecip2',
         'forecastShowRadar',
         'forecastPerLocationColors',
         'forecastAutoUpdate',

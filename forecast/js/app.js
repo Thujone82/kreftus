@@ -122,7 +122,7 @@ function initializeElements() {
         enableRadarCheckbox: document.getElementById('enableRadarCheckbox'),
         irradianceCheckbox: document.getElementById('irradianceCheckbox'),
         magicHoursCheckbox: document.getElementById('magicHoursCheckbox'),
-        dayTrackingCheckbox: document.getElementById('dayTrackingCheckbox'),
+        enablePrecip2Checkbox: document.getElementById('enablePrecip2Checkbox'),
         perLocationColorsCheckbox: document.getElementById('perLocationColorsCheckbox'),
         unitsMetricCheckbox: document.getElementById('unitsMetricCheckbox'),
         time24Checkbox: document.getElementById('time24Checkbox'),
@@ -203,6 +203,7 @@ function performFullReset() {
         localStorage.removeItem('forecastShowIrradiance');
         localStorage.removeItem('forecastShowMagicHours');
         localStorage.removeItem('forecastEnableDayTracking');
+        localStorage.removeItem('forecastEnablePrecip2');
         localStorage.removeItem('forecastShowRadar');
         localStorage.removeItem('forecastPerLocationColors');
         localStorage.removeItem('forecastAutoUpdate');
@@ -427,7 +428,7 @@ async function init() {
     loadPerLocationColors();
     loadShowIrradiance();
     loadShowMagicHours();
-    loadEnableDayTracking();
+    loadEnablePrecip2();
     loadShowRadar();
     loadAqiSettings();
     loadWildfireSettings();
@@ -1149,15 +1150,15 @@ function saveShowMagicHours(enabled) {
     localStorage.setItem('forecastShowMagicHours', enabled ? 'true' : 'false');
 }
 
-function loadEnableDayTracking() {
-    const enabled = localStorage.getItem('forecastEnableDayTracking') === 'true';
-    if (elements.dayTrackingCheckbox) {
-        elements.dayTrackingCheckbox.checked = enabled;
+function loadEnablePrecip2() {
+    const enabled = localStorage.getItem('forecastEnablePrecip2') === 'true';
+    if (elements.enablePrecip2Checkbox) {
+        elements.enablePrecip2Checkbox.checked = enabled;
     }
 }
 
-function saveEnableDayTracking(enabled) {
-    localStorage.setItem('forecastEnableDayTracking', enabled ? 'true' : 'false');
+function saveEnablePrecip2(enabled) {
+    localStorage.setItem('forecastEnablePrecip2', enabled ? 'true' : 'false');
 }
 
 function loadShowRadar() {
@@ -1849,10 +1850,10 @@ function setupConfigModal() {
             renderCurrentMode();
         });
     }
-    if (elements.dayTrackingCheckbox) {
-        elements.dayTrackingCheckbox.addEventListener('change', (e) => {
+    if (elements.enablePrecip2Checkbox) {
+        elements.enablePrecip2Checkbox.addEventListener('change', (e) => {
             const enabled = !!e.target.checked;
-            saveEnableDayTracking(enabled);
+            saveEnablePrecip2(enabled);
             renderCurrentMode();
         });
     }

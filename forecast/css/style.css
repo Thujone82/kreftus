@@ -1080,6 +1080,19 @@ body.ui-density-normal .weather-content {
     color: #f5b82e;
 }
 
+/* Precipitation 2.0 (12-hour segmented outlook) */
+.precip-tracking-value {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.precip-tracking-pct {
+    white-space: nowrap;
+}
+
 /* AQI token styles */
 .aqi-token {
     display: inline-block;
