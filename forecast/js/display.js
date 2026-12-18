@@ -284,46 +284,38 @@ function displayCurrentConditions(weather, location, optionalDisplayName, sectio
         html += '</div>';
     }
     
-    const precip2Enabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastEnablePrecip2') === 'true';
-    if (precip2Enabled) {
-        const precipNow = new Date();
-        const precipOutlook = (typeof getPrecipOutlook12h === 'function')
-            ? getPrecipOutlook12h(weather.hourly?.periods, location.timeZone, precipNow)
-            : null;
-        const currentPct = Number.isFinite(Number(current.precipProb)) ? Math.max(0, Math.round(Number(current.precipProb))) : 0;
-        const overallPct = precipOutlook ? Math.max(precipOutlook.maxPercent, currentPct) : currentPct;
+    const precipNow = new Date();
+    const precipOutlook = (typeof getPrecipOutlook12h === 'function')
+        ? getPrecipOutlook12h(weather.hourly?.periods, location.timeZone, precipNow)
+        : null;
+    const currentPct = Number.isFinite(Number(current.precipProb)) ? Math.max(0, Math.round(Number(current.precipProb))) : 0;
+    const overallPct = precipOutlook ? Math.max(precipOutlook.maxPercent, currentPct) : currentPct;
 
-        if (overallPct > 0) {
-            const pctColorClass = (typeof getRainPeakColorClass === 'function')
-                ? getRainPeakColorClass(overallPct)
-                : getPrecipColor(overallPct);
+    if (overallPct > 0) {
+        const pctColorClass = (typeof getRainPeakColorClass === 'function')
+            ? getRainPeakColorClass(overallPct)
+            : getPrecipColor(overallPct);
 
-            if (precipOutlook) {
-                const cellsHtml = precipOutlook.hours.map((h) => {
-                    const tip = h.label ? `${h.label}: ${h.percent}%` : `${h.percent}%`;
-                    const styleAttr = h.color ? ` style="background-color:${h.color};"` : '';
-                    return `<span class="day-tracking-seg" title="${escapeHtml(tip)}"${styleAttr} aria-hidden="true"></span>`;
-                }).join('');
+        if (precipOutlook) {
+            const cellsHtml = precipOutlook.hours.map((h) => {
+                const tip = h.label ? `${h.label}: ${h.percent}%` : `${h.percent}%`;
+                const styleAttr = h.color ? ` style="background-color:${h.color};"` : '';
+                return `<span class="day-tracking-seg" title="${escapeHtml(tip)}"${styleAttr} aria-hidden="true"></span>`;
+            }).join('');
 
-                html += '<div class="condition-row">';
-                html += '<span class="condition-label">Precipitation:</span>';
-                html += '<span class="condition-value precip-tracking-value">';
-                html += `<span class="day-tracking-meter precip-tracking-meter" role="img" aria-label="Next 12 hours precipitation outlook, peak ${overallPct}%">${cellsHtml}</span>`;
-                html += `<span class="precip-tracking-pct ${pctColorClass}">${overallPct}%</span>`;
-                html += '</span>';
-                html += '</div>';
-            } else {
-                html += '<div class="condition-row">';
-                html += '<span class="condition-label">Precipitation:</span>';
-                html += `<span class="condition-value ${pctColorClass}">${overallPct}%</span>`;
-                html += '</div>';
-            }
+            html += '<div class="condition-row">';
+            html += '<span class="condition-label">Precipitation:</span>';
+            html += '<span class="condition-value precip-tracking-value">';
+            html += `<span class="day-tracking-meter precip-tracking-meter" role="img" aria-label="Next 12 hours precipitation outlook, peak ${overallPct}%">${cellsHtml}</span>`;
+            html += `<span class="precip-tracking-pct ${pctColorClass}">${overallPct}%</span>`;
+            html += '</span>';
+            html += '</div>';
+        } else {
+            html += '<div class="condition-row">';
+            html += '<span class="condition-label">Precipitation:</span>';
+            html += `<span class="condition-value ${pctColorClass}">${overallPct}%</span>`;
+            html += '</div>';
         }
-    } else if (current.precipProb > 0) {
-        html += '<div class="condition-row">';
-        html += `<span class="condition-label">Precipitation:</span>`;
-        html += `<span class="condition-value ${getPrecipColor(current.precipProb)}">${current.precipProb}% chance</span>`;
-        html += '</div>';
     }
     
     const magicHoursEnabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastShowMagicHours') === 'true';

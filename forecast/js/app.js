@@ -122,7 +122,6 @@ function initializeElements() {
         enableRadarCheckbox: document.getElementById('enableRadarCheckbox'),
         irradianceCheckbox: document.getElementById('irradianceCheckbox'),
         magicHoursCheckbox: document.getElementById('magicHoursCheckbox'),
-        enablePrecip2Checkbox: document.getElementById('enablePrecip2Checkbox'),
         perLocationColorsCheckbox: document.getElementById('perLocationColorsCheckbox'),
         unitsMetricCheckbox: document.getElementById('unitsMetricCheckbox'),
         time24Checkbox: document.getElementById('time24Checkbox'),
@@ -428,7 +427,6 @@ async function init() {
     loadPerLocationColors();
     loadShowIrradiance();
     loadShowMagicHours();
-    loadEnablePrecip2();
     loadShowRadar();
     loadAqiSettings();
     loadWildfireSettings();
@@ -1150,17 +1148,6 @@ function saveShowMagicHours(enabled) {
     localStorage.setItem('forecastShowMagicHours', enabled ? 'true' : 'false');
 }
 
-function loadEnablePrecip2() {
-    const enabled = localStorage.getItem('forecastEnablePrecip2') === 'true';
-    if (elements.enablePrecip2Checkbox) {
-        elements.enablePrecip2Checkbox.checked = enabled;
-    }
-}
-
-function saveEnablePrecip2(enabled) {
-    localStorage.setItem('forecastEnablePrecip2', enabled ? 'true' : 'false');
-}
-
 function loadShowRadar() {
     const enabled = localStorage.getItem('forecastShowRadar') === 'true';
     if (elements.enableRadarCheckbox) {
@@ -1847,13 +1834,6 @@ function setupConfigModal() {
         elements.magicHoursCheckbox.addEventListener('change', (e) => {
             const enabled = !!e.target.checked;
             saveShowMagicHours(enabled);
-            renderCurrentMode();
-        });
-    }
-    if (elements.enablePrecip2Checkbox) {
-        elements.enablePrecip2Checkbox.addEventListener('change', (e) => {
-            const enabled = !!e.target.checked;
-            saveEnablePrecip2(enabled);
             renderCurrentMode();
         });
     }
