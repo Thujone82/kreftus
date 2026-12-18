@@ -915,6 +915,125 @@ function formatDayLength(sunrise, sunset) {
     return `${hours}h ${minutes}m`;
 }
 
+// Format a non-negative duration in ms as "Xh Ym" (or "Ym" under 1 hour)
+function formatDayTrackingDuration(remainingMs) {
+    const totalMinutes = Math.max(0, Math.round((remainingMs || 0) / (1000 * 60)));
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+// Compute single-line day/night tracking state (day: sunrise -> sunset; night: sunset -> next sunrise)
+function getDayTrackingState(sunrise, sunset, location, nowDate = new Date()) {
+    const sr = sunrise instanceof Date ? sunrise : (sunrise ? new Date(sunrise) : null);
+    const ss = sunset instanceof Date ? sunset : (sunset ? new Date(sunset) : null);
+    if (!sr || isNaN(sr.getTime()) || !ss || isNaN(ss.getTime())) {
+        return null;
+    }
+
+    if (location?.isPolarDay || location?.isPolarNight) {
+        return {
+            isPolar: true,
+            isPolarDay: !!location.isPolarDay,
+            isPolarNight: !!location.isPolarNight,
+            sunrise: sr,
+            sunset: ss
+        };
+    }
+
+    const now = nowDate instanceof Date && !isNaN(nowDate.getTime()) ? nowDate : new Date();
+    const tz = location?.timeZone || null;
+    const toLocalWall = (d) => (tz ? convertToTimeZone(d, tz) : d);
+    const toMinOfDay = (d) => {
+        const l = toLocalWall(d);
+        return l.getHours() * 60 + l.getMinutes() + l.getSeconds() / 60;
+    };
+
+    const srMin = toMinOfDay(sr);
+    const ssMin = toMinOfDay(ss);
+    const nowLocal = toLocalWall(now);
+    const nowMin = nowLocal.getHours() * 60 + nowLocal.getMinutes() + nowLocal.getSeconds() / 60;
+
+    let isDay = false;
+    let startTime = sr;
+    let endTime = ss;
+    let totalMin = 0;
+    let elapsedMin = 0;
+    let remainingMin = 0;
+
+    if (nowMin >= srMin && nowMin < ssMin) {
+        isDay = true;
+        startTime = sr;
+        endTime = ss;
+        totalMin = ssMin - srMin;
+        elapsedMin = nowMin - srMin;
+        remainingMin = ssMin - nowMin;
+    } else {
+        isDay = false;
+        const canCalcAdjacent =
+            location?.lat != null &&
+            location?.lon != null &&
+            typeof calculateSunriseSunset === 'function';
+
+        if (nowMin < srMin) {
+            let prevSs = ss;
+            let prevSsMin = ssMin;
+            if (canCalcAdjacent) {
+                const prevSun = calculateSunriseSunset(
+                    location.lat,
+                    location.lon,
+                    new Date(Date.UTC(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate() - 1)),
+                    tz
+                );
+                if (prevSun?.sunset && !isNaN(prevSun.sunset.getTime())) {
+                    prevSs = prevSun.sunset;
+                    prevSsMin = toMinOfDay(prevSs);
+                }
+            }
+            startTime = prevSs;
+            endTime = sr;
+            totalMin = (1440 - prevSsMin) + srMin;
+            elapsedMin = (1440 - prevSsMin) + nowMin;
+            remainingMin = srMin - nowMin;
+        } else {
+            let nextSr = sr;
+            let nextSrMin = srMin;
+            if (canCalcAdjacent) {
+                const nextSun = calculateSunriseSunset(
+                    location.lat,
+                    location.lon,
+                    new Date(Date.UTC(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate() + 1)),
+                    tz
+                );
+                if (nextSun?.sunrise && !isNaN(nextSun.sunrise.getTime())) {
+                    nextSr = nextSun.sunrise;
+                    nextSrMin = toMinOfDay(nextSr);
+                }
+            }
+            startTime = ss;
+            endTime = nextSr;
+            totalMin = (1440 - ssMin) + nextSrMin;
+            elapsedMin = nowMin - ssMin;
+            remainingMin = (1440 - nowMin) + nextSrMin;
+        }
+    }
+
+    const progress = totalMin > 0 ? Math.max(0, Math.min(1, elapsedMin / totalMin)) : 0;
+    const percent = Math.round(progress * 100);
+    const remainingMs = Math.max(0, remainingMin * 60 * 1000);
+
+    return {
+        isPolar: false,
+        isDay,
+        startTime,
+        endTime,
+        progress,
+        percent,
+        remainingMs,
+        remainingText: formatDayTrackingDuration(remainingMs)
+    };
+}
+
 function formatTime(date, timeZoneId) {
     if (!date) return "";
     

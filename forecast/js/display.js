@@ -291,24 +291,81 @@ function displayCurrentConditions(weather, location, optionalDisplayName, sectio
         html += '</div>';
     }
     
-    if (sunrise) {
-        html += '<div class="condition-row">';
-        html += `<span class="condition-label">Sunrise:</span>`;
-        // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
-        // During polar night: shows next sunrise; during polar day: shows last sunrise
-        const sunriseDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunrise, location.timeZone) : formatTimeForDisplay(sunrise, location.timeZone);
-        html += `<span class="condition-value">${sunriseDisplay}</span>`;
-        html += '</div>';
-    }
-    
-    if (sunset) {
-        html += '<div class="condition-row">';
-        html += `<span class="condition-label">Sunset:</span>`;
-        // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
-        // During polar night: shows last sunset; during polar day: shows next sunset
-        const sunsetDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunset, location.timeZone) : formatTimeForDisplay(sunset, location.timeZone);
-        html += `<span class="condition-value">${sunsetDisplay}</span>`;
-        html += '</div>';
+    const dayTrackingEnabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastEnableDayTracking') === 'true';
+    const magicHoursEnabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastShowMagicHours') === 'true';
+    const dayTrackingCtx = { ...location, ...loc };
+    const dayTrackingNow = new Date();
+    const dayTracking = (dayTrackingEnabled && sunrise && sunset && typeof getDayTrackingState === 'function')
+        ? getDayTrackingState(sunrise, sunset, dayTrackingCtx, dayTrackingNow)
+        : null;
+
+    if (dayTracking) {
+        let magicColorClass = '';
+        if (magicHoursEnabled && location.lat != null && location.lon != null && typeof getMagicHoursSummary === 'function') {
+            const mh = getMagicHoursSummary(location.lat, location.lon, dayTrackingNow);
+            if (mh?.blue?.isActive) {
+                magicColorClass = ' day-tracking-blue-hour';
+            } else if (mh?.golden?.isActive) {
+                magicColorClass = ' day-tracking-golden-hour';
+            }
+        }
+
+        if (dayTracking.isPolar) {
+            const polarRise = formatSunriseDateForDisplay(sunrise, location.timeZone);
+            const polarSet = formatSunriseDateForDisplay(sunset, location.timeZone);
+            html += '<div class="condition-row">';
+            html += '<span class="condition-label">Sun:</span>';
+            html += `<span class="condition-value${magicColorClass}">${polarRise} / ${polarSet}</span>`;
+            html += '</div>';
+        } else {
+            const leftTime = formatTimeForDisplay(dayTracking.startTime, location.timeZone);
+            const rightTime = formatTimeForDisplay(dayTracking.endTime, location.timeZone);
+            const leftIcon = dayTracking.isDay ? '☀' : '☾';
+            const rightIcon = dayTracking.isDay ? '☾' : '☀';
+            const totalSegs = 12;
+            const filledSegs = Math.max(0, Math.min(totalSegs, Math.round(dayTracking.progress * totalSegs)));
+            let segmentsHtml = '';
+            for (let i = 0; i < totalSegs; i++) {
+                const segClasses = ['day-tracking-seg'];
+                if (i < filledSegs) {
+                    segClasses.push('is-filled');
+                    if (i === filledSegs - 1) {
+                        segClasses.push('is-lead');
+                    }
+                }
+                segmentsHtml += `<span class="${segClasses.join(' ')}" aria-hidden="true"></span>`;
+            }
+
+            html += '<div class="condition-row">';
+            html += '<span class="condition-label">Sun:</span>';
+            html += `<span class="condition-value day-tracking-value${magicColorClass}">`;
+            html += `<span class="day-tracking-time">${leftIcon} ${leftTime}</span>`;
+            html += `<span class="day-tracking-meter ${dayTracking.isDay ? 'is-day' : 'is-night'}" role="progressbar" aria-valuenow="${dayTracking.percent}" aria-valuemin="0" aria-valuemax="100" aria-label="${dayTracking.isDay ? 'Progress to sunset' : 'Progress to sunrise'}">${segmentsHtml}</span>`;
+            html += `<span class="day-tracking-time">${rightTime} ${rightIcon}</span>`;
+            html += `<span class="day-tracking-meta">${dayTracking.percent}% · ${dayTracking.remainingText}</span>`;
+            html += '</span>';
+            html += '</div>';
+        }
+    } else {
+        if (sunrise) {
+            html += '<div class="condition-row">';
+            html += `<span class="condition-label">Sunrise:</span>`;
+            // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
+            // During polar night: shows next sunrise; during polar day: shows last sunrise
+            const sunriseDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunrise, location.timeZone) : formatTimeForDisplay(sunrise, location.timeZone);
+            html += `<span class="condition-value">${sunriseDisplay}</span>`;
+            html += '</div>';
+        }
+        
+        if (sunset) {
+            html += '<div class="condition-row">';
+            html += `<span class="condition-label">Sunset:</span>`;
+            // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
+            // During polar night: shows last sunset; during polar day: shows next sunset
+            const sunsetDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunset, location.timeZone) : formatTimeForDisplay(sunset, location.timeZone);
+            html += `<span class="condition-value">${sunsetDisplay}</span>`;
+            html += '</div>';
+        }
     }
 
     if (localStorage.getItem('forecastShowIrradiance') === 'true' && location.lat != null && location.lon != null && location.timeZone) {

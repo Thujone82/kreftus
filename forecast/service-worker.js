@@ -1,4 +1,4 @@
-const VERSION = '1.13.37';
+const VERSION = '1.14.0';
 const CACHE_NAME = `forecast-v${VERSION}`;
 const STATIC_CACHE = `forecast-static-v${VERSION}`;
 const DATA_CACHE = `forecast-data-v${VERSION}`;

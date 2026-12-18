@@ -1024,6 +1024,62 @@ body.ui-density-normal .weather-content {
     color: var(--color-text);
 }
 
+/* Single-line Day Tracking (Concept 2: Segmented Block Meter) */
+.day-tracking-value {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.day-tracking-time {
+    white-space: nowrap;
+}
+
+.day-tracking-meter {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.day-tracking-seg {
+    width: 7px;
+    height: 11px;
+    border-radius: 2px;
+    background-color: rgba(255, 255, 255, 0.16);
+}
+
+.day-tracking-meter.is-day .day-tracking-seg.is-filled {
+    background-color: #eab308;
+}
+
+.day-tracking-meter.is-day .day-tracking-seg.is-lead {
+    background-color: #fde047;
+}
+
+.day-tracking-meter.is-night .day-tracking-seg.is-filled {
+    background-color: #3b82f6;
+}
+
+.day-tracking-meter.is-night .day-tracking-seg.is-lead {
+    background-color: #93c5fd;
+}
+
+.day-tracking-meta {
+    font-size: 0.9em;
+    opacity: 0.85;
+    white-space: nowrap;
+}
+
+.day-tracking-blue-hour {
+    color: #60a5fa;
+}
+
+.day-tracking-golden-hour {
+    color: #f5b82e;
+}
+
 /* AQI token styles */
 .aqi-token {
     display: inline-block;

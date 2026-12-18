@@ -122,6 +122,7 @@ function initializeElements() {
         enableRadarCheckbox: document.getElementById('enableRadarCheckbox'),
         irradianceCheckbox: document.getElementById('irradianceCheckbox'),
         magicHoursCheckbox: document.getElementById('magicHoursCheckbox'),
+        dayTrackingCheckbox: document.getElementById('dayTrackingCheckbox'),
         perLocationColorsCheckbox: document.getElementById('perLocationColorsCheckbox'),
         unitsMetricCheckbox: document.getElementById('unitsMetricCheckbox'),
         time24Checkbox: document.getElementById('time24Checkbox'),
@@ -201,6 +202,7 @@ function performFullReset() {
         localStorage.removeItem('forecastAccentSecondary');
         localStorage.removeItem('forecastShowIrradiance');
         localStorage.removeItem('forecastShowMagicHours');
+        localStorage.removeItem('forecastEnableDayTracking');
         localStorage.removeItem('forecastShowRadar');
         localStorage.removeItem('forecastPerLocationColors');
         localStorage.removeItem('forecastAutoUpdate');
@@ -425,6 +427,7 @@ async function init() {
     loadPerLocationColors();
     loadShowIrradiance();
     loadShowMagicHours();
+    loadEnableDayTracking();
     loadShowRadar();
     loadAqiSettings();
     loadWildfireSettings();
@@ -1146,6 +1149,17 @@ function saveShowMagicHours(enabled) {
     localStorage.setItem('forecastShowMagicHours', enabled ? 'true' : 'false');
 }
 
+function loadEnableDayTracking() {
+    const enabled = localStorage.getItem('forecastEnableDayTracking') === 'true';
+    if (elements.dayTrackingCheckbox) {
+        elements.dayTrackingCheckbox.checked = enabled;
+    }
+}
+
+function saveEnableDayTracking(enabled) {
+    localStorage.setItem('forecastEnableDayTracking', enabled ? 'true' : 'false');
+}
+
 function loadShowRadar() {
     const enabled = localStorage.getItem('forecastShowRadar') === 'true';
     if (elements.enableRadarCheckbox) {
@@ -1832,6 +1846,13 @@ function setupConfigModal() {
         elements.magicHoursCheckbox.addEventListener('change', (e) => {
             const enabled = !!e.target.checked;
             saveShowMagicHours(enabled);
+            renderCurrentMode();
+        });
+    }
+    if (elements.dayTrackingCheckbox) {
+        elements.dayTrackingCheckbox.addEventListener('change', (e) => {
+            const enabled = !!e.target.checked;
+            saveEnableDayTracking(enabled);
             renderCurrentMode();
         });
     }
