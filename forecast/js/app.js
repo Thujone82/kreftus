@@ -871,6 +871,7 @@ function setupForecastTextVisibility() {
             persistCurrentView();
         } else if (document.visibilityState === 'visible') {
             maybeRefreshStaleRadarGif();
+            updateLastUpdateTime();
         }
     });
 }
@@ -6593,6 +6594,10 @@ function hideError() {
 
 // Update last update time
 function updateLastUpdateTime() {
+    if (appState.weatherData && appState.location && typeof refreshLiveCurrentConditionRows === 'function') {
+        refreshLiveCurrentConditionRows(appState.weatherData, appState.location, new Date());
+    }
+
     if (!appState.lastFetchTime) return;
 
     const fetchTime = appState.lastFetchTime instanceof Date

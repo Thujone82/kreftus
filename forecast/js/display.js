@@ -198,9 +198,197 @@ function getAlertHeaderEmojiSuffix(alerts, now = new Date()) {
     return hasActiveHeatAlert ? '🌡' : '';
 }
 
+function buildPrecipTrackingRowHtml(weather, location, nowTime = new Date()) {
+    const current = weather?.current || {};
+    const precipOutlook = (typeof getPrecipOutlook12h === 'function')
+        ? getPrecipOutlook12h(weather?.hourly?.periods, location?.timeZone, nowTime)
+        : null;
+    const currentPct = Number.isFinite(Number(current.precipProb)) ? Math.max(0, Math.round(Number(current.precipProb))) : 0;
+    const overallPct = precipOutlook ? Math.max(precipOutlook.maxPercent, currentPct) : currentPct;
+
+    if (overallPct <= 0) {
+        return '<div class="condition-row hidden" data-live-row="precip"></div>';
+    }
+
+    const pctColorClass = (typeof getRainPeakColorClass === 'function')
+        ? getRainPeakColorClass(overallPct)
+        : getPrecipColor(overallPct);
+
+    if (precipOutlook) {
+        const cellsHtml = precipOutlook.hours.map((h) => {
+            const tip = h.label ? `${h.label}: ${h.percent}%` : `${h.percent}%`;
+            const styleAttr = h.color ? ` style="background-color:${h.color};"` : '';
+            return `<span class="day-tracking-seg" title="${escapeHtml(tip)}"${styleAttr} aria-hidden="true"></span>`;
+        }).join('');
+
+        return (
+            '<div class="condition-row" data-live-row="precip">' +
+            '<span class="condition-label">Precipitation:</span>' +
+            '<span class="condition-value precip-tracking-value">' +
+            `<span class="day-tracking-meter precip-tracking-meter" role="img" aria-label="Next 12 hours precipitation outlook, peak ${overallPct}%">${cellsHtml}</span>` +
+            `<span class="precip-tracking-pct ${pctColorClass}">${overallPct}%</span>` +
+            '</span>' +
+            '</div>'
+        );
+    }
+
+    return (
+        '<div class="condition-row" data-live-row="precip">' +
+        '<span class="condition-label">Precipitation:</span>' +
+        `<span class="condition-value ${pctColorClass}">${overallPct}%</span>` +
+        '</div>'
+    );
+}
+
+function buildDayTrackingRowHtml(weather, location, nowTime = new Date()) {
+    const loc = weather?.location || {};
+    const { sunrise, sunset } = loc;
+    const magicHoursEnabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastShowMagicHours') === 'true';
+    const dayTrackingCtx = { ...location, ...loc };
+    const dayTracking = (sunrise && sunset && typeof getDayTrackingState === 'function')
+        ? getDayTrackingState(sunrise, sunset, dayTrackingCtx, nowTime)
+        : null;
+
+    if (dayTracking) {
+        let magicColorClass = '';
+        if (magicHoursEnabled && location?.lat != null && location?.lon != null && typeof getMagicHoursSummary === 'function') {
+            const mh = getMagicHoursSummary(location.lat, location.lon, nowTime);
+            if (mh?.blue?.isActive) {
+                magicColorClass = ' day-tracking-blue-hour';
+            } else if (mh?.golden?.isActive) {
+                magicColorClass = ' day-tracking-golden-hour';
+            }
+        }
+
+        if (dayTracking.isPolar) {
+            const polarRise = formatSunriseDateForDisplay(sunrise, location.timeZone);
+            const polarSet = formatSunriseDateForDisplay(sunset, location.timeZone);
+            return (
+                '<div class="condition-row" data-live-row="sun">' +
+                '<span class="condition-label">Sun:</span>' +
+                `<span class="condition-value${magicColorClass}">${polarRise} / ${polarSet}</span>` +
+                '</div>'
+            );
+        }
+
+        const leftTime = formatTimeForDisplay(dayTracking.startTime, location.timeZone);
+        const rightTime = formatTimeForDisplay(dayTracking.endTime, location.timeZone);
+        const leftIcon = dayTracking.isDay ? '☀' : '☾';
+        const rightIcon = dayTracking.isDay ? '☾' : '☀';
+        const totalSegs = 12;
+        const filledSegs = Math.max(0, Math.min(totalSegs, Math.round(dayTracking.progress * totalSegs)));
+        let segmentsHtml = '';
+        for (let i = 0; i < totalSegs; i++) {
+            const segClasses = ['day-tracking-seg'];
+            if (i < filledSegs) {
+                segClasses.push('is-filled');
+                if (i === filledSegs - 1) {
+                    segClasses.push('is-lead');
+                }
+            }
+            segmentsHtml += `<span class="${segClasses.join(' ')}" aria-hidden="true"></span>`;
+        }
+
+        return (
+            '<div class="condition-row" data-live-row="sun">' +
+            '<span class="condition-label">Sun:</span>' +
+            `<span class="condition-value day-tracking-value${magicColorClass}">` +
+            `<span class="day-tracking-time">${leftIcon} ${leftTime}</span>` +
+            `<span class="day-tracking-meter ${dayTracking.isDay ? 'is-day' : 'is-night'}" role="progressbar" aria-valuenow="${dayTracking.percent}" aria-valuemin="0" aria-valuemax="100" aria-label="${dayTracking.isDay ? 'Progress to sunset' : 'Progress to sunrise'}">${segmentsHtml}</span>` +
+            `<span class="day-tracking-time">${rightTime} ${rightIcon}</span>` +
+            `<span class="day-tracking-meta">${dayTracking.percent}% · ${dayTracking.remainingText}</span>` +
+            '</span>' +
+            '</div>'
+        );
+    }
+
+    let html = '';
+    if (sunrise) {
+        const sunriseDisplay = (loc.isPolarNight || loc.isPolarDay)
+            ? formatSunriseDateForDisplay(sunrise, location.timeZone)
+            : formatTimeForDisplay(sunrise, location.timeZone);
+        html += `<div class="condition-row"><span class="condition-label">Sunrise:</span><span class="condition-value">${sunriseDisplay}</span></div>`;
+    }
+    if (sunset) {
+        const sunsetDisplay = (loc.isPolarNight || loc.isPolarDay)
+            ? formatSunriseDateForDisplay(sunset, location.timeZone)
+            : formatTimeForDisplay(sunset, location.timeZone);
+        html += `<div class="condition-row"><span class="condition-label">Sunset:</span><span class="condition-value">${sunsetDisplay}</span></div>`;
+    }
+    return html;
+}
+
+function buildIrradianceRowHtml(location, nowTime = new Date()) {
+    if (
+        typeof localStorage === 'undefined' ||
+        localStorage.getItem('forecastShowIrradiance') !== 'true' ||
+        location?.lat == null ||
+        location?.lon == null ||
+        !location?.timeZone
+    ) {
+        return '';
+    }
+    const irradianceStr = getSolarIrradianceSummary(location.lat, location.lon, nowTime, location.timeZone);
+    if (!irradianceStr) return '';
+    return (
+        '<div class="condition-row" data-live-row="irradiance">' +
+        '<span class="condition-label">Irradiance:</span>' +
+        `<span class="condition-value">${irradianceStr}</span>` +
+        '</div>'
+    );
+}
+
+function buildMagicHoursRowsHtml(location, nowTime = new Date()) {
+    if (
+        typeof localStorage === 'undefined' ||
+        localStorage.getItem('forecastShowMagicHours') !== 'true' ||
+        location?.lat == null ||
+        location?.lon == null ||
+        !location?.timeZone ||
+        typeof getMagicHoursSummary !== 'function'
+    ) {
+        return '';
+    }
+    const magicHours = getMagicHoursSummary(location.lat, location.lon, nowTime);
+    if (!magicHours) return '';
+    const goldenActive = magicHours.golden && magicHours.golden.isActive && magicHours.golden.activeUntil;
+    const blueActive = magicHours.blue && magicHours.blue.isActive && magicHours.blue.activeUntil;
+    return (
+        '<div class="live-magic-hours-rows" data-live-row="magic-hours">' +
+        '<div class="condition-row">' +
+        `<span class="condition-label">${goldenActive ? 'Golden Hour:' : 'Next Golden Hour:'}</span>` +
+        `<span class="condition-value">${formatMagicHourValue(magicHours.golden, location.timeZone, nowTime)}</span>` +
+        '</div>' +
+        '<div class="condition-row">' +
+        `<span class="condition-label">${blueActive ? 'Blue Hour:' : 'Next Blue Hour:'}</span>` +
+        `<span class="condition-value">${formatMagicHourValue(magicHours.blue, location.timeZone, nowTime)}</span>` +
+        '</div>' +
+        '</div>'
+    );
+}
+
+function refreshLiveCurrentConditionRows(weather, location, nowTime = new Date()) {
+    if (!weather || !location || typeof document === 'undefined') return;
+    const updates = [
+        ['[data-live-row="sun"]', () => buildDayTrackingRowHtml(weather, location, nowTime)],
+        ['[data-live-row="precip"]', () => buildPrecipTrackingRowHtml(weather, location, nowTime)],
+        ['[data-live-row="irradiance"]', () => buildIrradianceRowHtml(location, nowTime)],
+        ['[data-live-row="magic-hours"]', () => buildMagicHoursRowsHtml(location, nowTime)]
+    ];
+    updates.forEach(([selector, build]) => {
+        const el = document.querySelector(selector);
+        if (!el) return;
+        const nextHtml = build();
+        if (nextHtml && el.outerHTML !== nextHtml) {
+            el.outerHTML = nextHtml;
+        }
+    });
+}
+
 function displayCurrentConditions(weather, location, optionalDisplayName, sectionAnchorId) {
     const { current, location: loc } = weather;
-    const { sunrise, sunset, moonPhase } = loc;
+    const { moonPhase } = loc;
+    const liveNow = new Date();
 
     let html = '<div class="current-conditions">';
     const locationDisplayName = formatLocationDisplayName(location.city, location.state);
@@ -284,126 +472,9 @@ function displayCurrentConditions(weather, location, optionalDisplayName, sectio
         html += '</div>';
     }
     
-    const precipNow = new Date();
-    const precipOutlook = (typeof getPrecipOutlook12h === 'function')
-        ? getPrecipOutlook12h(weather.hourly?.periods, location.timeZone, precipNow)
-        : null;
-    const currentPct = Number.isFinite(Number(current.precipProb)) ? Math.max(0, Math.round(Number(current.precipProb))) : 0;
-    const overallPct = precipOutlook ? Math.max(precipOutlook.maxPercent, currentPct) : currentPct;
-
-    if (overallPct > 0) {
-        const pctColorClass = (typeof getRainPeakColorClass === 'function')
-            ? getRainPeakColorClass(overallPct)
-            : getPrecipColor(overallPct);
-
-        if (precipOutlook) {
-            const cellsHtml = precipOutlook.hours.map((h) => {
-                const tip = h.label ? `${h.label}: ${h.percent}%` : `${h.percent}%`;
-                const styleAttr = h.color ? ` style="background-color:${h.color};"` : '';
-                return `<span class="day-tracking-seg" title="${escapeHtml(tip)}"${styleAttr} aria-hidden="true"></span>`;
-            }).join('');
-
-            html += '<div class="condition-row">';
-            html += '<span class="condition-label">Precipitation:</span>';
-            html += '<span class="condition-value precip-tracking-value">';
-            html += `<span class="day-tracking-meter precip-tracking-meter" role="img" aria-label="Next 12 hours precipitation outlook, peak ${overallPct}%">${cellsHtml}</span>`;
-            html += `<span class="precip-tracking-pct ${pctColorClass}">${overallPct}%</span>`;
-            html += '</span>';
-            html += '</div>';
-        } else {
-            html += '<div class="condition-row">';
-            html += '<span class="condition-label">Precipitation:</span>';
-            html += `<span class="condition-value ${pctColorClass}">${overallPct}%</span>`;
-            html += '</div>';
-        }
-    }
-    
-    const magicHoursEnabled = (typeof localStorage !== 'undefined') && localStorage.getItem('forecastShowMagicHours') === 'true';
-    const dayTrackingCtx = { ...location, ...loc };
-    const dayTrackingNow = new Date();
-    const dayTracking = (sunrise && sunset && typeof getDayTrackingState === 'function')
-        ? getDayTrackingState(sunrise, sunset, dayTrackingCtx, dayTrackingNow)
-        : null;
-
-    if (dayTracking) {
-        let magicColorClass = '';
-        if (magicHoursEnabled && location.lat != null && location.lon != null && typeof getMagicHoursSummary === 'function') {
-            const mh = getMagicHoursSummary(location.lat, location.lon, dayTrackingNow);
-            if (mh?.blue?.isActive) {
-                magicColorClass = ' day-tracking-blue-hour';
-            } else if (mh?.golden?.isActive) {
-                magicColorClass = ' day-tracking-golden-hour';
-            }
-        }
-
-        if (dayTracking.isPolar) {
-            const polarRise = formatSunriseDateForDisplay(sunrise, location.timeZone);
-            const polarSet = formatSunriseDateForDisplay(sunset, location.timeZone);
-            html += '<div class="condition-row">';
-            html += '<span class="condition-label">Sun:</span>';
-            html += `<span class="condition-value${magicColorClass}">${polarRise} / ${polarSet}</span>`;
-            html += '</div>';
-        } else {
-            const leftTime = formatTimeForDisplay(dayTracking.startTime, location.timeZone);
-            const rightTime = formatTimeForDisplay(dayTracking.endTime, location.timeZone);
-            const leftIcon = dayTracking.isDay ? '☀' : '☾';
-            const rightIcon = dayTracking.isDay ? '☾' : '☀';
-            const totalSegs = 12;
-            const filledSegs = Math.max(0, Math.min(totalSegs, Math.round(dayTracking.progress * totalSegs)));
-            let segmentsHtml = '';
-            for (let i = 0; i < totalSegs; i++) {
-                const segClasses = ['day-tracking-seg'];
-                if (i < filledSegs) {
-                    segClasses.push('is-filled');
-                    if (i === filledSegs - 1) {
-                        segClasses.push('is-lead');
-                    }
-                }
-                segmentsHtml += `<span class="${segClasses.join(' ')}" aria-hidden="true"></span>`;
-            }
-
-            html += '<div class="condition-row">';
-            html += '<span class="condition-label">Sun:</span>';
-            html += `<span class="condition-value day-tracking-value${magicColorClass}">`;
-            html += `<span class="day-tracking-time">${leftIcon} ${leftTime}</span>`;
-            html += `<span class="day-tracking-meter ${dayTracking.isDay ? 'is-day' : 'is-night'}" role="progressbar" aria-valuenow="${dayTracking.percent}" aria-valuemin="0" aria-valuemax="100" aria-label="${dayTracking.isDay ? 'Progress to sunset' : 'Progress to sunrise'}">${segmentsHtml}</span>`;
-            html += `<span class="day-tracking-time">${rightTime} ${rightIcon}</span>`;
-            html += `<span class="day-tracking-meta">${dayTracking.percent}% · ${dayTracking.remainingText}</span>`;
-            html += '</span>';
-            html += '</div>';
-        }
-    } else {
-        if (sunrise) {
-            html += '<div class="condition-row">';
-            html += `<span class="condition-label">Sunrise:</span>`;
-            // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
-            // During polar night: shows next sunrise; during polar day: shows last sunrise
-            const sunriseDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunrise, location.timeZone) : formatTimeForDisplay(sunrise, location.timeZone);
-            html += `<span class="condition-value">${sunriseDisplay}</span>`;
-            html += '</div>';
-        }
-        
-        if (sunset) {
-            html += '<div class="condition-row">';
-            html += `<span class="condition-label">Sunset:</span>`;
-            // Format as date/time (MM/dd HH:mm) if polar night/day, otherwise time (12-hour format)
-            // During polar night: shows last sunset; during polar day: shows next sunset
-            const sunsetDisplay = (loc.isPolarNight || loc.isPolarDay) ? formatSunriseDateForDisplay(sunset, location.timeZone) : formatTimeForDisplay(sunset, location.timeZone);
-            html += `<span class="condition-value">${sunsetDisplay}</span>`;
-            html += '</div>';
-        }
-    }
-
-    if (localStorage.getItem('forecastShowIrradiance') === 'true' && location.lat != null && location.lon != null && location.timeZone) {
-        const currentTime = (typeof appState !== 'undefined' && appState.lastFetchTime) ? appState.lastFetchTime : new Date();
-        const irradianceStr = getSolarIrradianceSummary(location.lat, location.lon, currentTime, location.timeZone);
-        if (irradianceStr) {
-            html += '<div class="condition-row">';
-            html += `<span class="condition-label">Irradiance:</span>`;
-            html += `<span class="condition-value">${irradianceStr}</span>`;
-            html += '</div>';
-        }
-    }
+    html += buildPrecipTrackingRowHtml(weather, location, liveNow);
+    html += buildDayTrackingRowHtml(weather, location, liveNow);
+    html += buildIrradianceRowHtml(location, liveNow);
     
     if (moonPhase && moonPhase.emoji) {
         html += '<div class="condition-row">';
@@ -426,29 +497,7 @@ function displayCurrentConditions(weather, location, optionalDisplayName, sectio
         }
     }
 
-    if (
-        localStorage.getItem('forecastShowMagicHours') === 'true' &&
-        location.lat != null &&
-        location.lon != null &&
-        location.timeZone &&
-        typeof getMagicHoursSummary === 'function'
-    ) {
-        const currentTime = (typeof appState !== 'undefined' && appState.lastFetchTime) ? appState.lastFetchTime : new Date();
-        const magicHours = getMagicHoursSummary(location.lat, location.lon, currentTime);
-        if (magicHours) {
-            const goldenActive = magicHours.golden && magicHours.golden.isActive && magicHours.golden.activeUntil;
-            const blueActive = magicHours.blue && magicHours.blue.isActive && magicHours.blue.activeUntil;
-            html += '<div class="condition-row">';
-            html += `<span class="condition-label">${goldenActive ? 'Golden Hour:' : 'Next Golden Hour:'}</span>`;
-            html += `<span class="condition-value">${formatMagicHourValue(magicHours.golden, location.timeZone, currentTime)}</span>`;
-            html += '</div>';
-
-            html += '<div class="condition-row">';
-            html += `<span class="condition-label">${blueActive ? 'Blue Hour:' : 'Next Blue Hour:'}</span>`;
-            html += `<span class="condition-value">${formatMagicHourValue(magicHours.blue, location.timeZone, currentTime)}</span>`;
-            html += '</div>';
-        }
-    }
+    html += buildMagicHoursRowsHtml(location, liveNow);
     
     html += '<div class="condition-row">';
     html += `<span class="condition-label">Updated:</span>`;
