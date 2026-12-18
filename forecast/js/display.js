@@ -1024,15 +1024,23 @@ function displayWeatherAlerts(alerts, showDetails = true, timeZoneId = null, sec
         const effectiveFormatted = formatDateTimeForDisplay(effective, targetTimeZone);
         const expiresFormatted = formatDateTimeForDisplay(eventEnd, targetTimeZone);
         
+        const normalizedHeadline = headline ? String(headline).replace(/\s+/g, ' ').trim() : '';
+
         html += '<div class="alert-item">';
-        html += `<div class="alert-title">${event}</div>`;
-        html += `<div class="alert-description">${headline}</div>`;
-        
+        html += `<div class="alert-title">${escapeHtml(event)}</div>`;
+        if (normalizedHeadline) {
+            html += `<div class="alert-description">${escapeHtml(normalizedHeadline)}</div>`;
+        }
+
         if (showDetails && description) {
-            const wrappedDescription = wrapText(description, 80);
-            html += '<div class="alert-description">';
-            html += wrappedDescription.join('\n');
-            html += '</div>';
+            const paragraphs = typeof normalizeAlertParagraphs === 'function'
+                ? normalizeAlertParagraphs(description)
+                : [String(description).replace(/\s+/g, ' ').trim()].filter(Boolean);
+            if (paragraphs.length > 0) {
+                html += '<div class="alert-description">';
+                html += paragraphs.map(p => `<p class="alert-paragraph">${escapeHtml(p)}</p>`).join('');
+                html += '</div>';
+            }
         }
         
         html += '<div class="alert-times">';

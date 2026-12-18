@@ -835,6 +835,40 @@ function getWindGlyph(windDirection, windSpeed) {
     return { char: glyph, color: color };
 }
 
+// Normalize NWS alert text into paragraphs, joining soft-wrapped lines while preserving blank-line breaks and bullet sections
+function normalizeAlertParagraphs(text) {
+    if (text == null) return [];
+    const normalized = String(text).replace(/\r\n?/g, '\n').trim();
+    if (!normalized) return [];
+
+    const blocks = normalized.split(/\n[ \t]*\n+/);
+    const paragraphs = [];
+
+    blocks.forEach((block) => {
+        const rawLines = block.split('\n');
+        let current = '';
+
+        rawLines.forEach((rawLine) => {
+            const line = rawLine.replace(/\s+/g, ' ').trim();
+            if (!line) return;
+
+            const startsNewSubBlock = /^([*\-•]\s|[A-Z0-9][A-Z0-9 /&-]{2,}\.\.\.)/.test(line);
+            if (startsNewSubBlock && current) {
+                paragraphs.push(current);
+                current = line;
+            } else {
+                current = current ? `${current} ${line}` : line;
+            }
+        });
+
+        if (current) {
+            paragraphs.push(current);
+        }
+    });
+
+    return paragraphs;
+}
+
 // Wrap text to specified width
 function wrapText(text, width) {
     const words = text.split(/\s+/);

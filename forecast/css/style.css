@@ -1162,6 +1162,7 @@ body.ui-density-normal .weather-content {
     max-width: min(90ch, 620px);
     white-space: normal;
     overflow-wrap: break-word;
+    text-wrap: pretty;
 }
 
 /* Hourly Forecast */
@@ -1405,6 +1406,7 @@ body.ui-density-normal .weather-content {
     width: 100%;
     word-wrap: break-word;
     overflow-wrap: break-word;
+    text-wrap: pretty;
 }
 
 /* Rain Forecast */
@@ -1486,11 +1488,24 @@ body.ui-density-normal .weather-content {
     font-weight: bold;
     font-size: 1.1em;
     margin-bottom: 0.5rem;
+    text-wrap: balance;
 }
 
 .alert-description {
     margin-bottom: 0.5rem;
-    white-space: pre-wrap;
+    line-height: 1.45;
+    max-width: 80ch;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-wrap: pretty;
+}
+
+.alert-paragraph {
+    margin: 0 0 0.5rem 0;
+}
+
+.alert-paragraph:last-child {
+    margin-bottom: 0;
 }
 
 .alert-times {
