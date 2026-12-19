@@ -580,6 +580,10 @@ func (h *linuxHost) RevealInFileManager(path string) {
 	_ = exec.Command("xdg-open", filepath.Dir(path)).Start()
 }
 
+func (h *linuxHost) OpenURL(rawURL string) {
+	_ = exec.Command("xdg-open", rawURL).Start()
+}
+
 func showMessageBoxError(title, msg string) bool {
 	if initLinuxLibs() != nil {
 		return false

@@ -1,4 +1,4 @@
-# Split
+# Split v1.1
 
 Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS (GUI + CLI) written in Go (`CGO_ENABLED=0`).
 
@@ -13,10 +13,12 @@ Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Wind
 - **Zoom & Pan Timeline**: Zoom in with the mouse wheel, `+`/`-` keys, or zoom slider (with an interactive overview minimap below) for fine marker placement.
 - **Keyframe-Snapped Markers & Live Keyframe Scrubbing**: Cut points automatically snap to the nearest video keyframe for zero-reencode lossless stream copy (`ffmpeg -c copy`), and scrubbing the timeline or dragging cut markers previews the nearest keyframe smoothly without black screen flashes.
 - **Keep / Drop Segment Toggling**: Click any timeline segment or pill to toggle **Keep** / **Drop**, drag cut markers along keyframes, and preview with **Skip Dropped** enabled.
-- **Join & Split Export Modes**:
-  - **Join (`_edit`)**: Combines all kept segments into a single output file.
-  - **Split (`_01`, `_02`, ...)**: Exports each kept segment into its own numbered file.
-- **Light & Dark Theme**: Instant theme toggle with synchronized Windows titlebar styling.
+- **Join & Split Export Modes with Live Progress**:
+  - **Join (`_edit`)**: Combines all kept segments into a single output file (using single-pass `ffconcat` stream copy when possible).
+  - **Split (`_01`, `_02`, ...)**: Exports each kept segment into its own numbered file in parallel (up to 3 workers).
+  - **Live Progress Telemetry**: Streams FFmpeg `-progress` updates for percentage, output timecode, bytes written, throughput (`MB/s`), elapsed time, ETA, and MP4 `+faststart` finalization, finishing with proportional Keep/Drop zone bars, kept percentage, and size saved.
+- **Built-in FFmpeg Version Check, Update & 1-Click Install**: Automatically checks for the latest stable FFmpeg release in the background (24h cache) and displays `(latest)` or offers 1-click **Update via WinGet / Scoop / Homebrew** (plus Download link / copy-command fallback). When FFmpeg is missing, the setup card offers 1-click **Install FFmpeg** via WinGet, Scoop, or Homebrew.
+- **Fast Probing & Sleeker Native UI**: Pure-Go MP4/MOV keyframe parsing (skipping `ffprobe` on standard MP4s), keyframe-aware visual delta sampling, byte-budgeted LRU scrub cache, compact toolbar & panels, and instant Light/Dark theme sync including Windows titlebar styling.
 - **Transparent Remux Playback & Variable Speed**: Native HTTP 206 streaming for MP4/WebM/MOV, automatic live fragmented-MP4 remux fallback for MKV/AVI/AC3 containers, and playback speeds from `0.1×` to `10×`.
 - **Full CLI Parity**: Replaces `splitvid.ps1` (`-2..-10`, `-half`, `-thirds`, `-quarters`, `-trim`, `-crop`) and adds `-keep`, `-cuts`, `-drop`, `-join`, `-split`, and `-info`.
 
@@ -24,7 +26,7 @@ Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Wind
 
 ### Windows Executable (`bin/win/x86/split.exe`, `bin/win/x64/split.exe`)
 - **Windows 10 or Windows 11** + **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 / modern Windows 10)
-- **FFmpeg & FFprobe**: `winget install Gyan.FFmpeg` (or `scoop install ffmpeg`, or sibling beside `split.exe`)
+- **FFmpeg & FFprobe**: 1-click in-app install via WinGet/Scoop, or manually `winget install Gyan.FFmpeg` (or `scoop install ffmpeg`, or sibling beside `split.exe`)
 
 ### Linux Executable (`bin/linux/x64/split`, `bin/linux/arm64/split`)
 - **GTK3 & WebKit2GTK** (`libgtk-3-0`, `libwebkit2gtk-4.1-0`) + **GStreamer** codecs for `<video>` preview (`gstreamer1.0-libav`)
@@ -32,7 +34,7 @@ Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Wind
 
 ### macOS App Bundle (`bin/mac/arm64/Split-mac-arm64.zip`, `bin/mac/x64/Split-mac-x64.zip`)
 - Built-in **WebKit** (`WKWebView`) & **Cocoa** packaged inside `Split.app` with `split.icns` and `+x` permissions intact; unzip, drag `Split.app` to Applications, and on first launch approve via **System Settings → Privacy & Security → Open Anyway** (or run `xattr -cr /Applications/Split.app`)
-- **FFmpeg & FFprobe**: `brew install ffmpeg`
+- **FFmpeg & FFprobe**: 1-click in-app install via Homebrew, or manually `brew install ffmpeg`
 
 ### Building from Source
 - **Go 1.24+** (pure-Go cross-compilation with `CGO_ENABLED=0`; no C compiler or target SDK needed)

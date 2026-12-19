@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -15,15 +16,24 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // ExportProgress reports live export status to GUI or CLI callers.
 type ExportProgress struct {
-	Current int    `json:"current"`
-	Total   int    `json:"total"`
-	Label   string `json:"label"`
-	Phase   string `json:"phase"`
+	Current     int     `json:"current"`
+	Total       int     `json:"total"`
+	Label       string  `json:"label"`
+	Phase       string  `json:"phase"`
+	Pct         float64 `json:"pct,omitempty"`
+	OutSec      float64 `json:"outSec,omitempty"`
+	TotalSec    float64 `json:"totalSec,omitempty"`
+	BytesDone   int64   `json:"bytesDone,omitempty"`
+	SpeedBytesS float64 `json:"speedBytesS,omitempty"`
+	Finalizing  bool    `json:"finalizing,omitempty"`
 }
+
+type ffmpegTickFunc func(outSec float64, totalBytes int64, ended bool)
 
 // ExportOutputFile describes a single generated output file.
 type ExportOutputFile struct {
@@ -71,8 +81,121 @@ func moveReplace(src, dst string) error {
 	return os.Rename(src, dst)
 }
 
+func clampFloat(v, lo, hi float64) float64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+func sumSegDur(segs []Segment) float64 {
+	total := 0.0
+	for _, s := range segs {
+		total += math.Max(0, s.End-s.Start)
+	}
+	return total
+}
+
+func parseFFmpegClock(val string) (float64, bool) {
+	val = strings.TrimSpace(val)
+	if val == "" || val == "N/A" || strings.HasPrefix(val, "-") {
+		return 0, false
+	}
+	parts := strings.Split(val, ":")
+	if len(parts) != 3 {
+		return 0, false
+	}
+	h, err1 := strconv.ParseFloat(parts[0], 64)
+	m, err2 := strconv.ParseFloat(parts[1], 64)
+	s, err3 := strconv.ParseFloat(parts[2], 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0, false
+	}
+	return h*3600 + m*60 + s, true
+}
+
+func runFFmpegWithProgress(ctx context.Context, ffmpegPath string, args []string, onTick ffmpegTickFunc) (string, error) {
+	fullArgs := make([]string, 0, len(args)+3)
+	if len(args) >= 3 && args[0] == "-hide_banner" && args[1] == "-loglevel" {
+		fullArgs = append(fullArgs, args[:3]...)
+		fullArgs = append(fullArgs, "-progress", "pipe:1", "-nostats")
+		fullArgs = append(fullArgs, args[3:]...)
+	} else {
+		fullArgs = append(fullArgs, "-progress", "pipe:1", "-nostats")
+		fullArgs = append(fullArgs, args...)
+	}
+
+	cmd := exec.CommandContext(ctx, ffmpegPath, fullArgs...)
+	hideSubprocessWindow(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	var outSec float64
+	var totalBytes int64
+	var hasUS bool
+	var lastEmit time.Time
+
+	scanner := bufio.NewScanner(stdout)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := line[:eq]
+		val := line[eq+1:]
+		switch key {
+		case "out_time_us":
+			if v, err := strconv.ParseInt(val, 10, 64); err == nil && v >= 0 {
+				outSec = float64(v) / 1e6
+				hasUS = true
+			}
+		case "out_time_ms":
+			if !hasUS {
+				if v, err := strconv.ParseInt(val, 10, 64); err == nil && v >= 0 {
+					outSec = float64(v) / 1e6
+					hasUS = true
+				}
+			}
+		case "out_time":
+			if !hasUS {
+				if sec, ok := parseFFmpegClock(val); ok {
+					outSec = sec
+				}
+			}
+		case "total_size":
+			if val != "N/A" {
+				if v, err := strconv.ParseInt(val, 10, 64); err == nil && v >= 0 {
+					totalBytes = v
+				}
+			}
+		case "progress":
+			ended := val == "end"
+			if onTick != nil && (ended || lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond) {
+				lastEmit = time.Now()
+				onTick(outSec, totalBytes, ended)
+			}
+			hasUS = false
+		}
+	}
+
+	waitErr := cmd.Wait()
+	return strings.TrimSpace(stderrBuf.String()), waitErr
+}
+
 // sliceSegmentLossless copies [startSec, endSec] via ffmpeg -c copy with keyframe-safe seek bounds.
-func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaInfo, startSec, endSec float64, outPath string, faststart bool) error {
+func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaInfo, startSec, endSec float64, outPath string, faststart bool, onTick ffmpegTickFunc) error {
 	args := []string{"-hide_banner", "-loglevel", "error", "-y"}
 
 	kfs := media.Keyframes
@@ -116,19 +239,15 @@ func sliceSegmentLossless(ctx context.Context, ffmpegPath string, media *MediaIn
 	}
 	args = append(args, outPath)
 
-	cmd := exec.CommandContext(ctx, ffmpegPath, args...)
-	hideSubprocessWindow(cmd)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Run(); err != nil {
+	stderrMsg, err := runFFmpegWithProgress(ctx, ffmpegPath, args, onTick)
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		msg := strings.TrimSpace(stderrBuf.String())
-		if msg == "" {
-			msg = err.Error()
+		if stderrMsg == "" {
+			stderrMsg = err.Error()
 		}
-		return fmt.Errorf("ffmpeg slice failed: %s", msg)
+		return fmt.Errorf("ffmpeg slice failed: %s", stderrMsg)
 	}
 	if st, err := os.Stat(outPath); err != nil || st.Size() == 0 {
 		return fmt.Errorf("ffmpeg produced an empty output file")
@@ -178,31 +297,92 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 		}
 		tmpPath := filepath.Join(dstDir, fmt.Sprintf("__split_tmp_%s_%02d%s", tag, 1, dstExt))
 		tempFiles = append(tempFiles, tmpPath)
+		expectedDur := math.Max(0, seg.End-seg.Start)
+		baseName := filepath.Base(dstPath)
+		isMP4 := isMP4Family(dstPath)
+		maxCopyPct := 98.0
+		if isMP4 {
+			maxCopyPct = 88.0
+		}
+		started := time.Now()
 		if onProgress != nil {
 			onProgress(ExportProgress{
-				Current: 1,
-				Total:   1,
-				Label:   filepath.Base(dstPath),
-				Phase:   "Writing segment 1 of 1...",
+				Current:  1,
+				Total:    1,
+				Label:    baseName,
+				Phase:    "Writing segment 1 of 1...",
+				Pct:      2,
+				TotalSec: expectedDur,
 			})
 		}
-		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true); err != nil {
+		var tick ffmpegTickFunc
+		if onProgress != nil {
+			tick = func(outSec float64, totalBytes int64, ended bool) {
+				speed := 0.0
+				if totalBytes > 0 {
+					speed = float64(totalBytes) / math.Max(0.05, time.Since(started).Seconds())
+				}
+				if ended && isMP4 {
+					onProgress(ExportProgress{
+						Current:     1,
+						Total:       1,
+						Label:       baseName,
+						Phase:       "Optimizing MP4 for fast playback (+faststart)...",
+						Pct:         92,
+						OutSec:      expectedDur,
+						TotalSec:    expectedDur,
+						BytesDone:   totalBytes,
+						SpeedBytesS: speed,
+						Finalizing:  true,
+					})
+					return
+				}
+				frac := 0.0
+				if expectedDur > 0 {
+					frac = clampFloat(outSec/expectedDur, 0, 1)
+				}
+				onProgress(ExportProgress{
+					Current:     1,
+					Total:       1,
+					Label:       baseName,
+					Phase:       "Writing segment 1 of 1...",
+					Pct:         2 + frac*(maxCopyPct-2),
+					OutSec:      outSec,
+					TotalSec:    expectedDur,
+					BytesDone:   totalBytes,
+					SpeedBytesS: speed,
+				})
+			}
+		}
+		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true, tick); err != nil {
 			return nil, err
 		}
 		if err := moveReplace(tmpPath, dstPath); err != nil {
-			return nil, fmt.Errorf("failed to write %s: %w", filepath.Base(dstPath), err)
+			return nil, fmt.Errorf("failed to write %s: %w", baseName, err)
 		}
 		probe := ProbeOutputSegment(ctx, tools.FFprobePath, dstPath, proj.Media.FPS)
 		res.TotalBytes = probe.Bytes
 		res.Files[0] = ExportOutputFile{
 			Index:    1,
-			Name:     filepath.Base(dstPath),
+			Name:     baseName,
 			Path:     dstPath,
 			Bytes:    probe.Bytes,
 			Dur:      probe.Dur,
 			Frames:   probe.Frames,
 			SegStart: seg.Start,
 			SegEnd:   seg.End,
+		}
+		if onProgress != nil {
+			onProgress(ExportProgress{
+				Current:   1,
+				Total:     1,
+				Label:     baseName,
+				Phase:     "Complete",
+				Pct:       100,
+				OutSec:    probe.Dur,
+				TotalSec:  expectedDur,
+				BytesDone: probe.Bytes,
+			})
 		}
 		return res, nil
 	}
@@ -225,10 +405,84 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 		maxPar = len(kept)
 	}
 	sem := make(chan struct{}, maxPar)
+	totalExpectedDur := sumSegDur(kept)
+	outMicros := make([]atomic.Int64, len(kept))
+	bytesArr := make([]atomic.Int64, len(kept))
+	started := time.Now()
+	var emitMu sync.Mutex
+	var lastEmitNano atomic.Int64
 	var doneCount atomic.Int32
 	var errMu sync.Mutex
 	var firstErr error
 	var wg sync.WaitGroup
+
+	emitSplit := func(force bool, curDone int, label string) {
+		if onProgress == nil {
+			return
+		}
+		if !force {
+			last := lastEmitNano.Load()
+			if last != 0 && time.Now().UnixNano()-last < int64(100*time.Millisecond) {
+				return
+			}
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if !force {
+			last := lastEmitNano.Load()
+			if last != 0 && time.Now().UnixNano()-last < int64(100*time.Millisecond) {
+				return
+			}
+		}
+		lastEmitNano.Store(time.Now().UnixNano())
+		var sumMicros int64
+		var sumBytes int64
+		for i := range kept {
+			sumMicros += outMicros[i].Load()
+			sumBytes += bytesArr[i].Load()
+		}
+		sumOutSec := float64(sumMicros) / 1e6
+		frac := 0.0
+		if totalExpectedDur > 0 {
+			frac = clampFloat(sumOutSec/totalExpectedDur, 0, 1)
+		}
+		if curDone < 0 {
+			curDone = int(doneCount.Load())
+		}
+		phase := fmt.Sprintf("Writing segments (%d of %d done)...", curDone, len(kept))
+		if force && curDone > 0 {
+			phase = fmt.Sprintf("Wrote segment %d of %d...", curDone, len(kept))
+		}
+		speed := 0.0
+		if sumBytes > 0 {
+			speed = float64(sumBytes) / math.Max(0.05, time.Since(started).Seconds())
+		}
+		onProgress(ExportProgress{
+			Current:     curDone,
+			Total:       len(kept),
+			Label:       label,
+			Phase:       phase,
+			Pct:         2 + frac*(96-2),
+			OutSec:      sumOutSec,
+			TotalSec:    totalExpectedDur,
+			BytesDone:   sumBytes,
+			SpeedBytesS: speed,
+		})
+	}
+
+	if onProgress != nil {
+		emitMu.Lock()
+		lastEmitNano.Store(time.Now().UnixNano())
+		onProgress(ExportProgress{
+			Current:  0,
+			Total:    len(kept),
+			Label:    filepath.Base(targetPaths[0]),
+			Phase:    fmt.Sprintf("Writing %d segments...", len(kept)),
+			Pct:      2,
+			TotalSec: totalExpectedDur,
+		})
+		emitMu.Unlock()
+	}
 
 	for i, seg := range kept {
 		wg.Add(1)
@@ -242,7 +496,25 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 			}
 			dstPath := targetPaths[idx]
 			tmpPath := tmpPaths[idx]
-			if err := sliceSegmentLossless(splitCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true); err != nil {
+			segDur := math.Max(0, seg.End-seg.Start)
+			baseName := filepath.Base(dstPath)
+			var tick ffmpegTickFunc
+			if onProgress != nil {
+				tick = func(outSec float64, totalBytes int64, ended bool) {
+					if ended {
+						if segDur > 0 {
+							outMicros[idx].Store(int64(segDur * 1e6))
+						}
+					} else if outSec > 0 {
+						outMicros[idx].Store(int64(outSec * 1e6))
+					}
+					if totalBytes > 0 {
+						bytesArr[idx].Store(totalBytes)
+					}
+					emitSplit(false, -1, baseName)
+				}
+			}
+			if err := sliceSegmentLossless(splitCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, tmpPath, true, tick); err != nil {
 				errMu.Lock()
 				if firstErr == nil {
 					firstErr = err
@@ -254,7 +526,7 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 			if err := moveReplace(tmpPath, dstPath); err != nil {
 				errMu.Lock()
 				if firstErr == nil {
-					firstErr = fmt.Errorf("failed to write %s: %w", filepath.Base(dstPath), err)
+					firstErr = fmt.Errorf("failed to write %s: %w", baseName, err)
 					cancelSplit()
 				}
 				errMu.Unlock()
@@ -263,7 +535,7 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 			probe := ProbeOutputSegment(splitCtx, tools.FFprobePath, dstPath, proj.Media.FPS)
 			res.Files[idx] = ExportOutputFile{
 				Index:    idx + 1,
-				Name:     filepath.Base(dstPath),
+				Name:     baseName,
 				Path:     dstPath,
 				Bytes:    probe.Bytes,
 				Dur:      probe.Dur,
@@ -272,13 +544,14 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 				SegEnd:   seg.End,
 			}
 			if onProgress != nil {
+				if segDur > 0 {
+					outMicros[idx].Store(int64(segDur * 1e6))
+				}
+				if probe.Bytes > 0 {
+					bytesArr[idx].Store(probe.Bytes)
+				}
 				cur := int(doneCount.Add(1))
-				onProgress(ExportProgress{
-					Current: cur,
-					Total:   len(kept),
-					Label:   filepath.Base(dstPath),
-					Phase:   fmt.Sprintf("Wrote segment %d of %d...", cur, len(kept)),
-				})
+				emitSplit(true, cur, baseName)
 			}
 		}(i, seg)
 	}
@@ -291,6 +564,18 @@ func ExportSplit(ctx context.Context, tools ToolStatus, proj *ProjectState, targ
 	}
 	for _, f := range res.Files {
 		res.TotalBytes += f.Bytes
+	}
+	if onProgress != nil {
+		onProgress(ExportProgress{
+			Current:   len(kept),
+			Total:     len(kept),
+			Label:     filepath.Base(targetPaths[len(targetPaths)-1]),
+			Phase:     "Complete",
+			Pct:       100,
+			OutSec:    totalExpectedDur,
+			TotalSec:  totalExpectedDur,
+			BytesDone: res.TotalBytes,
+		})
 	}
 	return res, nil
 }
@@ -354,12 +639,23 @@ func joinSegmentsSinglePass(
 		return false
 	}
 
+	baseName := filepath.Base(targetPath)
+	phaseBase := fmt.Sprintf("Joining %d segments in single pass (-c copy)...", len(kept))
+	isMP4 := isMP4Family(targetPath)
+	maxCopyPct := 98.0
+	if isMP4 {
+		maxCopyPct = 88.0
+	}
+	started := time.Now()
+
 	if onProgress != nil {
 		onProgress(ExportProgress{
-			Current: 1,
-			Total:   1,
-			Label:   filepath.Base(targetPath),
-			Phase:   fmt.Sprintf("Joining %d segments in single pass (-c copy)...", len(kept)),
+			Current:  1,
+			Total:    1,
+			Label:    baseName,
+			Phase:    phaseBase,
+			Pct:      2,
+			TotalSec: expectedDur,
 		})
 	}
 
@@ -372,14 +668,52 @@ func joinSegmentsSinglePass(
 		"-map", "0:a?",
 		"-avoid_negative_ts", "make_zero",
 	}
-	if isMP4Family(targetPath) {
+	if isMP4 {
 		args = append(args, "-movflags", "+faststart")
 	}
 	args = append(args, tmpFinal)
 
-	cmd := exec.CommandContext(ctx, tools.FFmpegPath, args...)
-	hideSubprocessWindow(cmd)
-	if err := cmd.Run(); err != nil {
+	var tick ffmpegTickFunc
+	if onProgress != nil {
+		tick = func(outSec float64, totalBytes int64, ended bool) {
+			speed := 0.0
+			if totalBytes > 0 {
+				speed = float64(totalBytes) / math.Max(0.05, time.Since(started).Seconds())
+			}
+			if ended && isMP4 {
+				onProgress(ExportProgress{
+					Current:     1,
+					Total:       1,
+					Label:       baseName,
+					Phase:       "Optimizing MP4 for fast playback (+faststart)...",
+					Pct:         92,
+					OutSec:      expectedDur,
+					TotalSec:    expectedDur,
+					BytesDone:   totalBytes,
+					SpeedBytesS: speed,
+					Finalizing:  true,
+				})
+				return
+			}
+			frac := 0.0
+			if expectedDur > 0 {
+				frac = clampFloat(outSec/expectedDur, 0, 1)
+			}
+			onProgress(ExportProgress{
+				Current:     1,
+				Total:       1,
+				Label:       baseName,
+				Phase:       phaseBase,
+				Pct:         2 + frac*(maxCopyPct-2),
+				OutSec:      outSec,
+				TotalSec:    expectedDur,
+				BytesDone:   totalBytes,
+				SpeedBytesS: speed,
+			})
+		}
+	}
+
+	if _, err := runFFmpegWithProgress(ctx, tools.FFmpegPath, args, tick); err != nil {
 		return false
 	}
 	st, err := os.Stat(tmpFinal)
@@ -424,16 +758,66 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 	tmpFinal := filepath.Join(dstDir, fmt.Sprintf("__join_tmp_%s_final%s", tag, dstExt))
 	tempFiles = append(tempFiles, tmpFinal)
 
+	baseName := filepath.Base(targetPath)
+	totalExpectedDur := sumSegDur(kept)
+	isMP4 := isMP4Family(targetPath)
+	maxCopyPct := 98.0
+	if isMP4 {
+		maxCopyPct = 88.0
+	}
+
 	if len(kept) == 1 {
+		started := time.Now()
 		if onProgress != nil {
 			onProgress(ExportProgress{
-				Current: 1,
-				Total:   1,
-				Label:   filepath.Base(targetPath),
-				Phase:   "Copying kept segment (-c copy)...",
+				Current:  1,
+				Total:    1,
+				Label:    baseName,
+				Phase:    "Copying kept segment (-c copy)...",
+				Pct:      2,
+				TotalSec: totalExpectedDur,
 			})
 		}
-		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, kept[0].Start, kept[0].End, tmpFinal, true); err != nil {
+		var tick ffmpegTickFunc
+		if onProgress != nil {
+			tick = func(outSec float64, totalBytes int64, ended bool) {
+				speed := 0.0
+				if totalBytes > 0 {
+					speed = float64(totalBytes) / math.Max(0.05, time.Since(started).Seconds())
+				}
+				if ended && isMP4 {
+					onProgress(ExportProgress{
+						Current:     1,
+						Total:       1,
+						Label:       baseName,
+						Phase:       "Optimizing MP4 for fast playback (+faststart)...",
+						Pct:         92,
+						OutSec:      totalExpectedDur,
+						TotalSec:    totalExpectedDur,
+						BytesDone:   totalBytes,
+						SpeedBytesS: speed,
+						Finalizing:  true,
+					})
+					return
+				}
+				frac := 0.0
+				if totalExpectedDur > 0 {
+					frac = clampFloat(outSec/totalExpectedDur, 0, 1)
+				}
+				onProgress(ExportProgress{
+					Current:     1,
+					Total:       1,
+					Label:       baseName,
+					Phase:       "Copying kept segment (-c copy)...",
+					Pct:         2 + frac*(maxCopyPct-2),
+					OutSec:      outSec,
+					TotalSec:    totalExpectedDur,
+					BytesDone:   totalBytes,
+					SpeedBytesS: speed,
+				})
+			}
+		}
+		if err := sliceSegmentLossless(ctx, tools.FFmpegPath, proj.Media, kept[0].Start, kept[0].End, tmpFinal, true, tick); err != nil {
 			return nil, err
 		}
 	} else {
@@ -460,10 +844,72 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 				maxPar = len(kept)
 			}
 			sem := make(chan struct{}, maxPar)
+			outMicros := make([]atomic.Int64, len(kept))
+			bytesArr := make([]atomic.Int64, len(kept))
+			partsStarted := time.Now()
+			var emitMu sync.Mutex
+			var lastEmitNano atomic.Int64
 			var doneParts atomic.Int32
 			var errMu sync.Mutex
 			var firstErr error
 			var wg sync.WaitGroup
+
+			emitParts := func(force bool, curDone int) {
+				if onProgress == nil {
+					return
+				}
+				if !force {
+					last := lastEmitNano.Load()
+					if last != 0 && time.Now().UnixNano()-last < int64(100*time.Millisecond) {
+						return
+					}
+				}
+				emitMu.Lock()
+				defer emitMu.Unlock()
+				if !force {
+					last := lastEmitNano.Load()
+					if last != 0 && time.Now().UnixNano()-last < int64(100*time.Millisecond) {
+						return
+					}
+				}
+				lastEmitNano.Store(time.Now().UnixNano())
+				var sumMicros int64
+				var sumBytes int64
+				for i := range kept {
+					sumMicros += outMicros[i].Load()
+					sumBytes += bytesArr[i].Load()
+				}
+				sumOutSec := float64(sumMicros) / 1e6
+				frac := 0.0
+				if totalExpectedDur > 0 {
+					frac = clampFloat(sumOutSec/totalExpectedDur, 0, 1)
+				}
+				if curDone < 0 {
+					curDone = int(doneParts.Load())
+				}
+				phase := fmt.Sprintf("Extracting kept parts (%d of %d done)...", curDone, len(kept))
+				if force && curDone > 0 {
+					phase = fmt.Sprintf("Extracted kept part %d of %d...", curDone, len(kept))
+				}
+				speed := 0.0
+				if sumBytes > 0 {
+					speed = float64(sumBytes) / math.Max(0.05, time.Since(partsStarted).Seconds())
+				}
+				onProgress(ExportProgress{
+					Current:     curDone,
+					Total:       totalSteps,
+					Label:       baseName,
+					Phase:       phase,
+					Pct:         2 + frac*(48-2),
+					OutSec:      sumOutSec,
+					TotalSec:    totalExpectedDur,
+					BytesDone:   sumBytes,
+					SpeedBytesS: speed,
+				})
+			}
+
+			emitParts(true, 0)
+
 			for i, seg := range kept {
 				wg.Add(1)
 				go func(idx int, seg Segment) {
@@ -474,7 +920,24 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 					case <-sliceCtx.Done():
 						return
 					}
-					if err := sliceSegmentLossless(sliceCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, partPaths[idx], false); err != nil {
+					segDur := math.Max(0, seg.End-seg.Start)
+					var tick ffmpegTickFunc
+					if onProgress != nil {
+						tick = func(outSec float64, totalBytes int64, ended bool) {
+							if ended {
+								if segDur > 0 {
+									outMicros[idx].Store(int64(segDur * 1e6))
+								}
+							} else if outSec > 0 {
+								outMicros[idx].Store(int64(outSec * 1e6))
+							}
+							if totalBytes > 0 {
+								bytesArr[idx].Store(totalBytes)
+							}
+							emitParts(false, -1)
+						}
+					}
+					if err := sliceSegmentLossless(sliceCtx, tools.FFmpegPath, proj.Media, seg.Start, seg.End, partPaths[idx], false, tick); err != nil {
 						errMu.Lock()
 						if firstErr == nil {
 							firstErr = err
@@ -484,13 +947,14 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 						return
 					}
 					if onProgress != nil {
+						if segDur > 0 {
+							outMicros[idx].Store(int64(segDur * 1e6))
+						}
+						if st, err := os.Stat(partPaths[idx]); err == nil && st.Size() > 0 {
+							bytesArr[idx].Store(st.Size())
+						}
 						cur := int(doneParts.Add(1))
-						onProgress(ExportProgress{
-							Current: cur,
-							Total:   totalSteps,
-							Label:   filepath.Base(targetPath),
-							Phase:   fmt.Sprintf("Extracted kept part %d of %d...", cur, len(kept)),
-						})
+						emitParts(true, cur)
 					}
 				}(i, seg)
 			}
@@ -515,12 +979,15 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 				return nil, err
 			}
 
+			concatStarted := time.Now()
 			if onProgress != nil {
 				onProgress(ExportProgress{
-					Current: totalSteps,
-					Total:   totalSteps,
-					Label:   filepath.Base(targetPath),
-					Phase:   "Joining segments losslessly (-c copy)...",
+					Current:  totalSteps,
+					Total:    totalSteps,
+					Label:    baseName,
+					Phase:    "Joining segments losslessly (-c copy)...",
+					Pct:      50,
+					TotalSec: totalExpectedDur,
 				})
 			}
 
@@ -532,33 +999,81 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 				"-map", "0:v:0",
 				"-map", "0:a?",
 			}
-			if isMP4Family(targetPath) {
+			if isMP4 {
 				concatArgs = append(concatArgs, "-movflags", "+faststart")
 			}
 			concatArgs = append(concatArgs, tmpFinal)
 
-			cmd := exec.CommandContext(ctx, tools.FFmpegPath, concatArgs...)
-			hideSubprocessWindow(cmd)
-			var stderrBuf bytes.Buffer
-			cmd.Stderr = &stderrBuf
-			if err := cmd.Run(); err != nil {
+			var concatTick ffmpegTickFunc
+			if onProgress != nil {
+				concatTick = func(outSec float64, totalBytes int64, ended bool) {
+					speed := 0.0
+					if totalBytes > 0 {
+						speed = float64(totalBytes) / math.Max(0.05, time.Since(concatStarted).Seconds())
+					}
+					if ended && isMP4 {
+						onProgress(ExportProgress{
+							Current:     totalSteps,
+							Total:       totalSteps,
+							Label:       baseName,
+							Phase:       "Optimizing MP4 for fast playback (+faststart)...",
+							Pct:         93,
+							OutSec:      totalExpectedDur,
+							TotalSec:    totalExpectedDur,
+							BytesDone:   totalBytes,
+							SpeedBytesS: speed,
+							Finalizing:  true,
+						})
+						return
+					}
+					frac := 0.0
+					if totalExpectedDur > 0 {
+						frac = clampFloat(outSec/totalExpectedDur, 0, 1)
+					}
+					onProgress(ExportProgress{
+						Current:     totalSteps,
+						Total:       totalSteps,
+						Label:       baseName,
+						Phase:       "Joining segments losslessly (-c copy)...",
+						Pct:         50 + frac*(maxCopyPct-50),
+						OutSec:      outSec,
+						TotalSec:    totalExpectedDur,
+						BytesDone:   totalBytes,
+						SpeedBytesS: speed,
+					})
+				}
+			}
+
+			stderrMsg, err := runFFmpegWithProgress(ctx, tools.FFmpegPath, concatArgs, concatTick)
+			if err != nil {
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				msg := strings.TrimSpace(stderrBuf.String())
-				if msg == "" {
-					msg = err.Error()
+				if stderrMsg == "" {
+					stderrMsg = err.Error()
 				}
-				return nil, fmt.Errorf("ffmpeg concat join failed: %s", msg)
+				return nil, fmt.Errorf("ffmpeg concat join failed: %s", stderrMsg)
 			}
 		}
 	}
 
 	if err := moveReplace(tmpFinal, targetPath); err != nil {
-		return nil, fmt.Errorf("failed to write %s: %w", filepath.Base(targetPath), err)
+		return nil, fmt.Errorf("failed to write %s: %w", baseName, err)
 	}
 
 	probe := ProbeOutputSegment(ctx, tools.FFprobePath, targetPath, proj.Media.FPS)
+	if onProgress != nil {
+		onProgress(ExportProgress{
+			Current:   1,
+			Total:     1,
+			Label:     baseName,
+			Phase:     "Complete",
+			Pct:       100,
+			OutSec:    probe.Dur,
+			TotalSec:  totalExpectedDur,
+			BytesDone: probe.Bytes,
+		})
+	}
 	return &ExportResult{
 		Mode:        "join",
 		TotalBytes:  probe.Bytes,
@@ -568,7 +1083,7 @@ func ExportJoin(ctx context.Context, tools ToolStatus, proj *ProjectState, targe
 		Files: []ExportOutputFile{
 			{
 				Index:  1,
-				Name:   filepath.Base(targetPath),
+				Name:   baseName,
 				Path:   targetPath,
 				Bytes:  probe.Bytes,
 				Dur:    probe.Dur,

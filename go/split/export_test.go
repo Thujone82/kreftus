@@ -60,9 +60,28 @@ func TestProbeAndLosslessExportSplitAndJoin(t *testing.T) {
 
 	// Test Split export -> sample_01.mp4, sample_02.mp4
 	splitTargets := DeriveSplitPaths(SuggestedSplitDialogPath(srcPath), len(kept))
-	splitRes, err := ExportSplit(ctx, tools, proj, splitTargets, nil)
+	var splitEvents []ExportProgress
+	splitRes, err := ExportSplit(ctx, tools, proj, splitTargets, func(p ExportProgress) {
+		splitEvents = append(splitEvents, p)
+	})
 	if err != nil {
 		t.Fatalf("ExportSplit err: %v", err)
+	}
+	if len(splitEvents) == 0 {
+		t.Fatalf("expected ExportSplit progress callbacks")
+	}
+	splitMaxPct := 0.0
+	splitHasTotalSec := false
+	for _, ev := range splitEvents {
+		if ev.Pct > splitMaxPct {
+			splitMaxPct = ev.Pct
+		}
+		if ev.TotalSec > 0 {
+			splitHasTotalSec = true
+		}
+	}
+	if splitMaxPct <= 0 || splitMaxPct > 100 || !splitHasTotalSec {
+		t.Fatalf("invalid ExportSplit progress telemetry: maxPct=%.2f hasTotalSec=%v", splitMaxPct, splitHasTotalSec)
 	}
 	if len(splitRes.Files) != 2 {
 		t.Fatalf("split file count = %d, want 2", len(splitRes.Files))
@@ -81,9 +100,28 @@ func TestProbeAndLosslessExportSplitAndJoin(t *testing.T) {
 
 	// Test Join export -> sample_edit.mp4 (~4.0s)
 	joinTarget := SuggestedJoinPath(srcPath)
-	joinRes, err := ExportJoin(ctx, tools, proj, joinTarget, nil)
+	var joinEvents []ExportProgress
+	joinRes, err := ExportJoin(ctx, tools, proj, joinTarget, func(p ExportProgress) {
+		joinEvents = append(joinEvents, p)
+	})
 	if err != nil {
 		t.Fatalf("ExportJoin err: %v", err)
+	}
+	if len(joinEvents) == 0 {
+		t.Fatalf("expected ExportJoin progress callbacks")
+	}
+	joinMaxPct := 0.0
+	joinHasTotalSec := false
+	for _, ev := range joinEvents {
+		if ev.Pct > joinMaxPct {
+			joinMaxPct = ev.Pct
+		}
+		if ev.TotalSec > 0 {
+			joinHasTotalSec = true
+		}
+	}
+	if joinMaxPct <= 0 || joinMaxPct > 100 || !joinHasTotalSec {
+		t.Fatalf("invalid ExportJoin progress telemetry: maxPct=%.2f hasTotalSec=%v", joinMaxPct, joinHasTotalSec)
 	}
 	if len(joinRes.Files) != 1 {
 		t.Fatalf("join file count = %d, want 1", len(joinRes.Files))

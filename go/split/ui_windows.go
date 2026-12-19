@@ -239,7 +239,7 @@ func runGUI(preloadPath string) error {
 			const RPC = window._rpc = (window._rpc || { nextSeq: 1 });
 			const methods = [
 				"getState", "openFileDialog", "loadFile", "cancelLoad", "closeFile",
-				"recheckTools", "locateFFmpeg",
+				"recheckTools", "locateFFmpeg", "updateFFmpeg", "installFFmpeg", "openExternalUrl", "checkFFmpegUpdate",
 				"addMarker", "moveMarker", "removeMarker", "clearMarkers",
 				"toggleSegment", "setAllSegments", "invertSegments",
 				"setMode", "setTheme", "setSkipDropped", "setShowAudio", "setShowVisual", "setTimelineScale",
@@ -505,6 +505,12 @@ func (h *winHost) ConfirmOverwriteDialog(title, message string) bool {
 
 func (h *winHost) RevealInFileManager(path string) {
 	cmd := exec.Command("explorer.exe", "/select,"+path)
+	hideSubprocessWindow(cmd)
+	_ = cmd.Start()
+}
+
+func (h *winHost) OpenURL(rawURL string) {
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", rawURL)
 	hideSubprocessWindow(cmd)
 	_ = cmd.Start()
 }

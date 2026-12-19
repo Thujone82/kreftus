@@ -5,6 +5,8 @@ import (
 	"os"
 )
 
+const appVersion = "1.1"
+
 func main() {
 	useGUI, preloadPath := shouldLaunchGUI(os.Args[1:])
 	if useGUI {

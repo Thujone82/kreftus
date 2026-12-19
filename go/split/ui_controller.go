@@ -28,8 +28,9 @@ type UISnapshot struct {
 	ShowAudio        bool            `json:"showAudio"`
 	ShowVisual       bool            `json:"showVisual"`
 	TimelineScale    float64         `json:"timelineScale"`
-	Tools            ToolStatus      `json:"tools"`
-	Loading          bool            `json:"loading"`
+	Tools            ToolStatus       `json:"tools"`
+	FFmpegUpdate     FFmpegUpdateInfo `json:"ffmpegUpdate"`
+	Loading          bool             `json:"loading"`
 	LoadingFile      string          `json:"loadingFile"`
 	LoadingPct       float64         `json:"loadingPct"`
 	LoadingPhase     string          `json:"loadingPhase"`
@@ -86,6 +87,7 @@ type uiHost interface {
 	SaveVideoDialog(title, initialDir, defaultName, ext string, promptOverwrite bool) (string, bool)
 	ConfirmOverwriteDialog(title, message string) bool
 	RevealInFileManager(path string)
+	OpenURL(rawURL string)
 }
 
 type splitApp struct {
@@ -95,6 +97,8 @@ type splitApp struct {
 
 	mu               sync.Mutex
 	tools            ToolStatus
+	ffmpegUpdate     FFmpegUpdateInfo
+	updateCancel     context.CancelFunc
 	proj             *ProjectState
 	waveform         *AudioWaveform
 	waveformLoading  bool
@@ -128,16 +132,25 @@ type splitApp struct {
 }
 
 func newSplitApp(srv *mediaServer, settings *SettingsStore, tools ToolStatus, host uiHost) *splitApp {
+	var cfg Settings
+	if settings != nil {
+		cfg = settings.Get()
+	}
+	hasFreshCache := cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0 && time.Since(time.Unix(cfg.LatestFFmpegCheckedAt, 0)) < ffmpegUpdateCacheTTL
 	app := &splitApp{
-		host:     host,
-		srv:      srv,
-		settings: settings,
-		tools:    tools,
-		bindings: make(map[string]any),
+		host:         host,
+		srv:          srv,
+		settings:     settings,
+		tools:        tools,
+		ffmpegUpdate: BuildFFmpegUpdateInfo(tools, cfg.LatestFFmpegVersion, hasFreshCache, false),
+		bindings:     make(map[string]any),
 	}
 	app.registerBindings()
 	if srv != nil {
 		srv.SetRPCHandler(app.handleHTTPRPC)
+	}
+	if host != nil && tools.Ready {
+		app.startFFmpegUpdateCheck(false)
 	}
 	return app
 }
@@ -172,6 +185,63 @@ func (a *splitApp) pushProgress(p ExportProgress) {
 		return
 	}
 	a.evalJS("window.__onExportProgress && window.__onExportProgress(" + string(raw) + ");")
+}
+
+func (a *splitApp) pushFFmpegUpdateStatus(u FFmpegUpdateInfo) {
+	raw, err := json.Marshal(u)
+	if err != nil {
+		return
+	}
+	a.evalJS("window.__onFFmpegUpdateStatus && window.__onFFmpegUpdateStatus(" + string(raw) + ");")
+}
+
+func (a *splitApp) startFFmpegUpdateCheck(force bool) {
+	if a.settings == nil {
+		return
+	}
+	cfg := a.settings.Get()
+	a.mu.Lock()
+	tools := a.tools
+	if !tools.Ready || a.ffmpegUpdate.Checking || a.ffmpegUpdate.Updating {
+		a.mu.Unlock()
+		return
+	}
+	if !force && cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0 && time.Since(time.Unix(cfg.LatestFFmpegCheckedAt, 0)) < ffmpegUpdateCacheTTL {
+		if cmp, ok := compareFFmpegSemver(cfg.LatestFFmpegVersion, tools.FFmpegVersion); !ok || cmp >= 0 {
+			a.mu.Unlock()
+			return
+		}
+	}
+	a.ffmpegUpdate.Checking = true
+	a.mu.Unlock()
+
+	go func() {
+		latest, err := FetchLatestFFmpegVersion(context.Background())
+		if err == nil && latest != "" {
+			a.settings.Update(func(s *Settings) {
+				s.LatestFFmpegVersion = latest
+				s.LatestFFmpegCheckedAt = time.Now().Unix()
+			})
+		}
+
+		a.mu.Lock()
+		prev := a.ffmpegUpdate
+		curTools := a.tools
+		if err != nil || latest == "" {
+			a.ffmpegUpdate.Checking = false
+			a.mu.Unlock()
+			return
+		}
+		next := BuildFFmpegUpdateInfo(curTools, latest, true, false)
+		if prev.Updating {
+			next.Updating = true
+			next.UpdatePhase = prev.UpdatePhase
+			next.UpdateError = prev.UpdateError
+		}
+		a.ffmpegUpdate = next
+		a.mu.Unlock()
+		a.pushState()
+	}()
 }
 
 func (a *splitApp) pushWaveform(seq int64, waveVer int64, wf *AudioWaveform) {
@@ -272,6 +342,10 @@ func (a *splitApp) cancelLoadAndExport() {
 		a.exportCancel()
 		a.exportCancel = nil
 	}
+	if a.updateCancel != nil {
+		a.updateCancel()
+		a.updateCancel = nil
+	}
 	a.mu.Unlock()
 }
 
@@ -297,6 +371,7 @@ func (a *splitApp) snapshotWith(includeHeavy bool) UISnapshot {
 		ShowVisual:       cfg.ShowVisual,
 		TimelineScale:    cfg.TimelineScale,
 		Tools:            a.tools,
+		FFmpegUpdate:     a.ffmpegUpdate,
 		Loading:          a.loading,
 		LoadingFile:      a.loadingFile,
 		LoadingPct:       a.loadingPct,
@@ -826,10 +901,17 @@ func (a *splitApp) registerBindings() {
 	a.bind("recheckTools", func() (UISnapshot, error) {
 		cfg := a.settings.Get()
 		tools := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+		hasCache := cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0
 		a.mu.Lock()
 		a.tools = tools
+		if !a.ffmpegUpdate.Updating {
+			a.ffmpegUpdate = BuildFFmpegUpdateInfo(tools, cfg.LatestFFmpegVersion, hasCache, a.ffmpegUpdate.Checking)
+		}
 		a.mu.Unlock()
 		a.srv.SetFFmpegPath(tools.FFmpegPath)
+		if a.host != nil && tools.Ready {
+			a.startFFmpegUpdateCheck(false)
+		}
 		return a.snapshot(), nil
 	})
 	a.bind("locateFFmpeg", func() (UISnapshot, error) {
@@ -868,11 +950,244 @@ func (a *splitApp) registerBindings() {
 		})
 		cfg := a.settings.Get()
 		tools := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+		hasCache := cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0
 		a.mu.Lock()
 		a.tools = tools
+		if !a.ffmpegUpdate.Updating {
+			a.ffmpegUpdate = BuildFFmpegUpdateInfo(tools, cfg.LatestFFmpegVersion, hasCache, a.ffmpegUpdate.Checking)
+		}
 		a.mu.Unlock()
 		a.srv.SetFFmpegPath(tools.FFmpegPath)
+		if a.host != nil && tools.Ready {
+			a.startFFmpegUpdateCheck(false)
+		}
 		return a.snapshot(), nil
+	})
+	a.bind("openExternalUrl", func(rawURL string) (bool, error) {
+		if !strings.HasPrefix(rawURL, "https://") || a.host == nil {
+			return false, errors.New("invalid external URL")
+		}
+		a.host.OpenURL(rawURL)
+		return true, nil
+	})
+	a.bind("checkFFmpegUpdate", func() (UISnapshot, error) {
+		a.startFFmpegUpdateCheck(true)
+		return a.snapshotLite(), nil
+	})
+	a.bind("installFFmpeg", func() (bool, error) {
+		a.mu.Lock()
+		if a.tools.Ready {
+			a.mu.Unlock()
+			return false, errors.New("FFmpeg is already installed")
+		}
+		if a.ffmpegUpdate.Updating {
+			a.mu.Unlock()
+			return false, errors.New("FFmpeg installation is already running")
+		}
+		if !a.ffmpegUpdate.CanAutoInstall {
+			a.mu.Unlock()
+			return false, errors.New("automatic installation is not available on this system")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		a.updateCancel = cancel
+		a.ffmpegUpdate.Updating = true
+		a.ffmpegUpdate.UpdatePhase = "Starting FFmpeg installation..."
+		a.ffmpegUpdate.UpdateError = ""
+		initialStatus := a.ffmpegUpdate
+		a.mu.Unlock()
+
+		a.pushFFmpegUpdateStatus(initialStatus)
+
+		go func() {
+			defer cancel()
+			onPhase := func(phase string) {
+				a.mu.Lock()
+				if !a.ffmpegUpdate.Updating {
+					a.mu.Unlock()
+					return
+				}
+				a.ffmpegUpdate.UpdatePhase = phase
+				st := a.ffmpegUpdate
+				a.mu.Unlock()
+				a.pushFFmpegUpdateStatus(st)
+			}
+
+			err := RunFFmpegAutoInstall(ctx, onPhase)
+
+			var cfg Settings
+			if a.settings != nil {
+				cfg = a.settings.Get()
+			}
+			newTools := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			if a.srv != nil && newTools.FFmpegPath != "" {
+				a.srv.SetFFmpegPath(newTools.FFmpegPath)
+			}
+			if err == nil && !newTools.Ready {
+				err = errors.New("FFmpeg finished installing, but was not detected yet — click Re-check or Locate")
+			}
+
+			a.mu.Lock()
+			a.updateCancel = nil
+			a.tools = newTools
+			hasCache := cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0
+			next := BuildFFmpegUpdateInfo(newTools, cfg.LatestFFmpegVersion, hasCache, false)
+			next.Updating = false
+			if err != nil {
+				next.UpdateError = err.Error()
+				next.UpdatePhase = ""
+			} else {
+				next.UpdateError = ""
+				next.UpdatePhase = ""
+			}
+			a.ffmpegUpdate = next
+			a.mu.Unlock()
+
+			a.pushFFmpegUpdateStatus(next)
+			a.pushState()
+			if newTools.Ready && a.host != nil {
+				a.startFFmpegUpdateCheck(false)
+			}
+
+			donePayload := struct {
+				OK        bool   `json:"ok"`
+				Installed bool   `json:"installed"`
+				Version   string `json:"version,omitempty"`
+				Error     string `json:"error,omitempty"`
+			}{
+				OK:        err == nil,
+				Installed: true,
+				Version:   newTools.FFmpegVersion,
+			}
+			if err != nil {
+				donePayload.Error = err.Error()
+			}
+			if raw, mErr := json.Marshal(donePayload); mErr == nil {
+				a.evalJS("window.__onFFmpegUpdateDone && window.__onFFmpegUpdateDone(" + string(raw) + ");")
+			}
+		}()
+
+		return true, nil
+	})
+	a.bind("updateFFmpeg", func() (bool, error) {
+		a.mu.Lock()
+		if !a.tools.Ready {
+			a.mu.Unlock()
+			return false, errors.New("FFmpeg is not installed yet")
+		}
+		if a.ffmpegUpdate.Updating {
+			a.mu.Unlock()
+			return false, errors.New("FFmpeg update is already running")
+		}
+		if !a.ffmpegUpdate.CanAutoUpdate {
+			a.mu.Unlock()
+			return false, errors.New("automatic update is not available for this FFmpeg installation")
+		}
+		if a.loading || a.exporting || a.waveformLoading || a.visualLoading || a.keyframesLoading {
+			a.mu.Unlock()
+			return false, errors.New("wait for active loading or export to finish before updating FFmpeg")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		a.updateCancel = cancel
+		ffPath := a.tools.FFmpegPath
+		prevVersion := a.tools.FFmpegVersion
+		a.ffmpegUpdate.Updating = true
+		a.ffmpegUpdate.UpdatePhase = "Starting update..."
+		a.ffmpegUpdate.UpdateError = ""
+		initialStatus := a.ffmpegUpdate
+		a.mu.Unlock()
+
+		a.pushFFmpegUpdateStatus(initialStatus)
+
+		go func() {
+			defer cancel()
+			onPhase := func(phase string) {
+				a.mu.Lock()
+				if !a.ffmpegUpdate.Updating {
+					a.mu.Unlock()
+					return
+				}
+				a.ffmpegUpdate.UpdatePhase = phase
+				st := a.ffmpegUpdate
+				a.mu.Unlock()
+				a.pushFFmpegUpdateStatus(st)
+			}
+
+			err := RunFFmpegAutoUpdate(ctx, ffPath, onPhase)
+
+			// Clear stale versioned WinGet overrides if the upgraded package moved folders.
+			if a.settings != nil {
+				curCfg := a.settings.Get()
+				clearFF := false
+				clearFP := false
+				if curCfg.FFmpegPath != "" && isWinGetPackagePath(curCfg.FFmpegPath) {
+					if _, statErr := os.Stat(curCfg.FFmpegPath); os.IsNotExist(statErr) {
+						clearFF = true
+					}
+				}
+				if curCfg.FFprobePath != "" && isWinGetPackagePath(curCfg.FFprobePath) {
+					if _, statErr := os.Stat(curCfg.FFprobePath); os.IsNotExist(statErr) {
+						clearFP = true
+					}
+				}
+				if clearFF || clearFP {
+					a.settings.Update(func(s *Settings) {
+						if clearFF {
+							s.FFmpegPath = ""
+						}
+						if clearFP {
+							s.FFprobePath = ""
+						}
+					})
+				}
+			}
+
+			var cfg Settings
+			if a.settings != nil {
+				cfg = a.settings.Get()
+			}
+			newTools := FindMediaTools(cfg.FFmpegPath, cfg.FFprobePath)
+			if a.srv != nil && newTools.FFmpegPath != "" {
+				a.srv.SetFFmpegPath(newTools.FFmpegPath)
+			}
+
+			a.mu.Lock()
+			a.updateCancel = nil
+			a.tools = newTools
+			hasCache := cfg.LatestFFmpegVersion != "" && cfg.LatestFFmpegCheckedAt > 0
+			next := BuildFFmpegUpdateInfo(newTools, cfg.LatestFFmpegVersion, hasCache, false)
+			next.Updating = false
+			if err != nil {
+				next.UpdateError = err.Error()
+				next.UpdatePhase = ""
+			} else {
+				next.UpdateError = ""
+				next.UpdatePhase = ""
+			}
+			a.ffmpegUpdate = next
+			a.mu.Unlock()
+
+			a.pushFFmpegUpdateStatus(next)
+			a.pushState()
+
+			donePayload := struct {
+				OK              bool   `json:"ok"`
+				Version         string `json:"version,omitempty"`
+				PreviousVersion string `json:"previousVersion,omitempty"`
+				Error           string `json:"error,omitempty"`
+			}{
+				OK:              err == nil,
+				Version:         newTools.FFmpegVersion,
+				PreviousVersion: prevVersion,
+			}
+			if err != nil {
+				donePayload.Error = err.Error()
+			}
+			if raw, mErr := json.Marshal(donePayload); mErr == nil {
+				a.evalJS("window.__onFFmpegUpdateDone && window.__onFFmpegUpdateDone(" + string(raw) + ");")
+			}
+		}()
+
+		return true, nil
 	})
 	a.bind("addMarker", func(sec float64) (MarkerActionResult, error) {
 		a.mu.Lock()

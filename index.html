@@ -367,7 +367,7 @@
                 {
                     "@type": "SoftwareApplication",
                     "name": "Split",
-                    "description": "Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS in Go with native per-OS GUI (Edge WebView2, GTK3 WebKit2GTK, Cocoa WKWebView), Audio Voice/Noise and Visual Delta histograms, keyframe scrub preview, Join and Split stream-copy export, and full CLI parity.",
+                    "description": "Fast, lightweight lossless keyframe video splitter, trimmer, and joiner (v1.1) for Windows, Linux, and macOS in Go with native per-OS GUI (Edge WebView2, GTK3 WebKit2GTK, Cocoa WKWebView), live FFmpeg export progress, 1-click FFmpeg install/update, pure-Go MP4 probing, Audio Voice/Noise and Visual Delta histograms, keyframe scrub preview, Join and Split stream-copy export, and full CLI parity.",
                     "url": "https://kreft.us/split/",
                     "applicationCategory": "MultimediaApplication"
                 },
@@ -709,13 +709,13 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>Split v1.0</h2>
+                            <h2>Split v1.1</h2>
                             <p class="project-intro">Fast, lightweight lossless keyframe video splitter, trimmer, and joiner for Windows, Linux, and macOS in Go (zero CGo), using per-OS native webviews with full CLI parity.</p>
                             <ul class="project-details">
-                                <li><b>Zero-Reencode Cutting &amp; Joining:</b> Cut markers snap to the nearest video keyframe for instant FFmpeg stream-copy export in either <b>Join</b> (<code>_edit</code>) or <b>Split</b> (<code>_01</code>, <code>_02</code>, …) mode.</li>
-                                <li><b>Audio Voice/Noise &amp; Visual Δ Histograms:</b> Multithreaded analysis draws speech/noise levels and scene-cut spikes directly above Keep/Drop segments, independently refreshable via right-click.</li>
-                                <li><b>Precision Scrubbing &amp; Playback:</b> Live keyframe frame preview during ruler scrubbing and marker drags (no black flashes), zoomable timeline with overview minimap, transparent remux playback, and <code>0.1×</code>–<code>10×</code> wheel-adjustable speed.</li>
-                                <li><b>Native Per-OS Hosts &amp; CLI:</b> Edge WebView2 on Windows, GTK3 + WebKit2GTK on Linux, Cocoa + <code>WKWebView</code> on macOS (<code>CGO_ENABLED=0</code>), plus full CLI automation (<code>-2..-10</code>, <code>-trim</code>, <code>-crop</code>, <code>-keep</code>, <code>-cuts</code>, <code>-info</code>).</li>
+                                <li><b>Zero-Reencode Export &amp; Live Progress:</b> Cut markers snap to the nearest keyframe for single-pass <b>Join</b> (<code>_edit</code>) or parallel <b>Split</b> (<code>_01</code>, <code>_02</code>, …) stream copy with live percentage, timecode, MB/s, ETA, MP4 <code>+faststart</code> status, and a Keep/Drop zone completion bar showing % kept and size saved.</li>
+                                <li><b>Built-In FFmpeg Install &amp; Update:</b> Background latest-version check (24h cached) with 1-click <b>Install</b> and <b>Update via WinGet / Scoop / Homebrew</b> plus Download link fallback.</li>
+                                <li><b>Fast Probing &amp; Histograms:</b> Pure-Go MP4/MOV keyframe parsing, keyframe-aware Visual Δ scene-cut detection, multithreaded Audio Voice/Noise histogram (refreshable via right-click), and live keyframe scrub preview (<code>0.1×</code>–<code>10×</code> wheel-adjustable speed).</li>
+                                <li><b>Sleeker Native Per-OS Hosts &amp; CLI:</b> Compact UI with synced Dark/Light Windows titlebar theming on Edge WebView2, GTK3 + WebKit2GTK, and Cocoa + <code>WKWebView</code> (<code>CGO_ENABLED=0</code>), plus full CLI automation (<code>-2..-10</code>, <code>-trim</code>, <code>-crop</code>, <code>-keep</code>, <code>-cuts</code>, <code>-info</code>).</li>
                             </ul>
                             <p class="project-readme-link"><a href="./go/split/README.html" onclick="event.stopPropagation()">Full documentation (README)</a></p>
                         </div>

@@ -578,6 +578,10 @@ func (h *darwinHost) RevealInFileManager(path string) {
 	_ = exec.Command("open", "-R", path).Start()
 }
 
+func (h *darwinHost) OpenURL(rawURL string) {
+	_ = exec.Command("open", rawURL).Start()
+}
+
 func showMessageBoxError(title, msg string) bool {
 	mainQ, _, err := initDarwinRuntime()
 	if err != nil || mainQ == 0 {

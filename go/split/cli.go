@@ -570,7 +570,7 @@ func printCLIHelp(out io.Writer) {
 	bar := strings.Repeat("═", cliBoxWidth-2)
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "╔%s╗\n", bar)
-	writeBoxHeader(out, "SPLIT — LOSSLESS VIDEO SPLITTER, JOINER & TRIMMER")
+	writeBoxHeader(out, "SPLIT v"+appVersion+" — LOSSLESS VIDEO SPLITTER, JOINER & TRIMMER")
 	fmt.Fprintf(out, "╠%s╣\n", bar)
 	writeBoxRow(out, "GUI Mode :", " split.exe  (or split.exe <video> to open pre-loaded)")
 	writeBoxRow(out, "Split    :", " split.exe <video> [-2..-10|-half|-thirds|-quarters]")

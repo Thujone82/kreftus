@@ -16,8 +16,10 @@ type Settings struct {
 	ShowVisual    bool    `json:"showVisual"`    // show visual frame-delta & scene-cut lane
 	TimelineScale float64 `json:"timelineScale"` // vertical timeline lane height scale (0.55..3.2)
 	LastDir       string  `json:"lastDir"`       // last opened video folder
-	FFmpegPath    string  `json:"ffmpegPath"`    // optional override
-	FFprobePath   string  `json:"ffprobePath"`   // optional override
+	FFmpegPath            string  `json:"ffmpegPath"`                      // optional override
+	FFprobePath           string  `json:"ffprobePath"`                     // optional override
+	LatestFFmpegVersion   string  `json:"latestFFmpegVersion,omitempty"`   // cached upstream FFmpeg release
+	LatestFFmpegCheckedAt int64   `json:"latestFFmpegCheckedAt,omitempty"` // unix seconds of last check
 }
 
 type SettingsStore struct {
@@ -96,6 +98,8 @@ func (s *SettingsStore) load() {
 	s.data.LastDir = loaded.LastDir
 	s.data.FFmpegPath = loaded.FFmpegPath
 	s.data.FFprobePath = loaded.FFprobePath
+	s.data.LatestFFmpegVersion = loaded.LatestFFmpegVersion
+	s.data.LatestFFmpegCheckedAt = loaded.LatestFFmpegCheckedAt
 }
 
 func (s *SettingsStore) Get() Settings {

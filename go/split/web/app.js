@@ -6,7 +6,7 @@
     const RPC = window._rpc = (window._rpc || { nextSeq: 1 });
     const methods = [
       "getState", "openFileDialog", "loadFile", "cancelLoad", "closeFile",
-      "recheckTools", "locateFFmpeg",
+      "recheckTools", "locateFFmpeg", "updateFFmpeg", "installFFmpeg", "openExternalUrl", "checkFFmpegUpdate",
       "addMarker", "moveMarker", "removeMarker", "clearMarkers",
       "toggleSegment", "setAllSegments", "invertSegments",
       "setMode", "setTheme", "setSkipDropped", "setShowAudio", "setShowVisual", "setTimelineScale",
@@ -49,13 +49,23 @@
     fileMeta: $("fileMeta"),
     btnCloseFile: $("btnCloseFile"),
     toolHealth: $("toolHealth"),
+    toolUpdateBar: $("toolUpdateBar"),
+    toolUpdateText: $("toolUpdateText"),
+    btnUpdateFFmpeg: $("btnUpdateFFmpeg"),
+    btnCopyUpdateCmd: $("btnCopyUpdateCmd"),
+    lnkDownloadFFmpeg: $("lnkDownloadFFmpeg"),
     prereqCard: $("prereqCard"),
     prereqFFmpeg: $("prereqFFmpeg"),
     prereqFFprobe: $("prereqFFprobe"),
+    prereqInstallRow: $("prereqInstallRow"),
+    btnInstallFFmpeg: $("btnInstallFFmpeg"),
+    prereqInstallStatus: $("prereqInstallStatus"),
+    prereqInstallPhase: $("prereqInstallPhase"),
     prereqCmdText: $("prereqCmdText"),
     btnCopyWinget: $("btnCopyWinget"),
     btnLocateFFmpeg: $("btnLocateFFmpeg"),
     btnRecheckTools: $("btnRecheckTools"),
+    lnkPrereqDownload: $("lnkPrereqDownload"),
     loadingOverlay: $("loadingOverlay"),
     loadBgA: $("loadBgA"),
     loadBgB: $("loadBgB"),
@@ -126,6 +136,9 @@
     exportProgressArea: $("exportProgressArea"),
     exportProgressBar: $("exportProgressBar"),
     exportPhaseText: $("exportPhaseText"),
+    exportPctText: $("exportPctText"),
+    exportMetaLeft: $("exportMetaLeft"),
+    exportMetaRight: $("exportMetaRight"),
     exportResultArea: $("exportResultArea"),
     btnCancelExport: $("btnCancelExport"),
     btnRevealFolder: $("btnRevealFolder"),
@@ -156,6 +169,9 @@
   let splitterDragging = false;
   let toastTimer = null;
   let dragCounter = 0;
+  let exportStartMs = 0;
+  let exportLastProg = null;
+  let exportTicker = null;
 
   // Timeline zoom & pan state
   let zoom = 1;
@@ -799,7 +815,9 @@
     const installCmd = plat === "darwin"
       ? "brew install ffmpeg"
       : (plat === "linux" ? "sudo apt install ffmpeg" : "winget install Gyan.FFmpeg");
-    if (el.prereqCmdText) el.prereqCmdText.textContent = installCmd;
+    if (el.prereqCmdText) {
+      el.prereqCmdText.textContent = (state.ffmpegUpdate && state.ffmpegUpdate.installCmd) || installCmd;
+    }
     if (el.btnLocateFFmpeg) el.btnLocateFFmpeg.textContent = plat === "windows" ? "Locate ffmpeg.exe…" : "Locate ffmpeg…";
     if (el.btnRevealFolder) {
       el.btnRevealFolder.textContent = plat === "darwin" ? "Reveal in Finder" : (plat === "linux" ? "Show in Files" : "Show in Explorer");
@@ -808,12 +826,12 @@
     // FFmpeg / FFprobe prerequisite status
     const toolsReady = !!(state.tools && state.tools.ready);
     if (toolsReady) {
-      el.toolHealth.textContent = `FFmpeg ${state.tools.ffmpegVersion || "ready"} • Lossless stream copy`;
-      el.toolHealth.className = "tool-health ok";
+      renderFFmpegUpdateUI(state.ffmpegUpdate, state.tools);
       el.prereqCard.classList.add("hidden");
     } else if (state.tools) {
       el.toolHealth.textContent = state.tools.error || "FFmpeg not found on PATH";
       el.toolHealth.className = "tool-health err";
+      if (el.toolUpdateBar) el.toolUpdateBar.classList.add("hidden");
       el.prereqCard.classList.remove("hidden");
       const hasFF = !!state.tools.ffmpegPath;
       const hasFP = !!state.tools.ffprobePath;
@@ -821,6 +839,7 @@
       el.prereqFFmpeg.classList.toggle("ok", hasFF);
       el.prereqFFprobe.textContent = `${hasFP ? "✔" : "✖"} ffprobe`;
       el.prereqFFprobe.classList.toggle("ok", hasFP);
+      renderFFmpegUpdateUI(state.ffmpegUpdate, state.tools);
     }
 
     if (state.loadError) {
@@ -2124,6 +2143,169 @@
   el.btnLocateFFmpeg.addEventListener("click", async () => renderState(await window.api.locateFFmpeg()));
   el.btnRecheckTools.addEventListener("click", async () => renderState(await window.api.recheckTools()));
 
+  function renderFFmpegUpdateUI(u, tools) {
+    if (!tools || !tools.ready) {
+      if (el.toolUpdateBar) el.toolUpdateBar.classList.add("hidden");
+      const isInstalling = !!(u && u.updating);
+      const canInstall = !!(u && (u.canAutoInstall || isInstalling));
+      if (el.prereqInstallRow) {
+        el.prereqInstallRow.classList.toggle("hidden", !canInstall);
+      }
+      if (el.btnInstallFFmpeg && canInstall) {
+        if (isInstalling) {
+          el.btnInstallFFmpeg.textContent = "Installing FFmpeg...";
+          el.btnInstallFFmpeg.disabled = true;
+        } else {
+          let label = "Install FFmpeg";
+          if (u.installerMethod === "winget") label = "Install FFmpeg via WinGet";
+          else if (u.installerMethod === "scoop") label = "Install FFmpeg via Scoop";
+          else if (u.installerMethod === "brew") label = "Install FFmpeg via Homebrew";
+          el.btnInstallFFmpeg.textContent = label;
+          el.btnInstallFFmpeg.disabled = false;
+        }
+      }
+      if (el.prereqInstallStatus) {
+        el.prereqInstallStatus.classList.toggle("hidden", !isInstalling);
+        el.prereqInstallStatus.classList.toggle("is-updating", isInstalling);
+      }
+      if (el.prereqInstallPhase && isInstalling) {
+        el.prereqInstallPhase.textContent = u.updatePhase || "Installing FFmpeg...";
+      }
+      if (el.btnLocateFFmpeg) el.btnLocateFFmpeg.disabled = isInstalling;
+      if (el.btnRecheckTools) el.btnRecheckTools.disabled = isInstalling;
+      if (el.lnkPrereqDownload) {
+        const showDl = !!(u && u.downloadUrl && !isInstalling);
+        el.lnkPrereqDownload.classList.toggle("hidden", !showDl);
+        if (showDl) {
+          el.lnkPrereqDownload.title = `Open ${u.downloadUrl}`;
+        }
+      }
+      return;
+    }
+    if (el.prereqInstallStatus) {
+      el.prereqInstallStatus.classList.add("hidden");
+      el.prereqInstallStatus.classList.remove("is-updating");
+    }
+    if (el.btnLocateFFmpeg) el.btnLocateFFmpeg.disabled = false;
+    if (el.btnRecheckTools) el.btnRecheckTools.disabled = false;
+    const ver = tools.ffmpegVersion || "ready";
+    if (u && u.upToDate && !u.updating) {
+      el.toolHealth.textContent = `FFmpeg ${ver} (latest) • Lossless stream copy`;
+      el.toolHealth.className = "tool-health ok";
+      if (el.toolUpdateBar) {
+        el.toolUpdateBar.classList.add("hidden");
+        el.toolUpdateBar.classList.remove("is-updating");
+      }
+      return;
+    }
+    if (u && (u.updateAvailable || u.updating)) {
+      el.toolHealth.textContent = `FFmpeg ${ver} • Lossless stream copy`;
+      el.toolHealth.className = "tool-health ok has-update";
+      if (el.toolUpdateBar) {
+        el.toolUpdateBar.classList.remove("hidden");
+        el.toolUpdateBar.classList.toggle("is-updating", !!u.updating);
+      }
+      if (u.updating) {
+        if (el.toolUpdateText) el.toolUpdateText.textContent = u.updatePhase || "Updating FFmpeg...";
+        if (el.btnUpdateFFmpeg) {
+          el.btnUpdateFFmpeg.textContent = "Updating...";
+          el.btnUpdateFFmpeg.disabled = true;
+          el.btnUpdateFFmpeg.classList.remove("hidden");
+        }
+        if (el.btnCopyUpdateCmd) el.btnCopyUpdateCmd.classList.add("hidden");
+        if (el.lnkDownloadFFmpeg) el.lnkDownloadFFmpeg.classList.add("hidden");
+      } else {
+        if (el.toolUpdateText) el.toolUpdateText.textContent = `FFmpeg ${u.latestVersion} available`;
+        if (u.canAutoUpdate) {
+          let label = "Update";
+          if (u.installMethod === "winget") label = "Update via WinGet";
+          else if (u.installMethod === "scoop") label = "Update via Scoop";
+          else if (u.installMethod === "brew") label = "Update via Homebrew";
+          if (el.btnUpdateFFmpeg) {
+            el.btnUpdateFFmpeg.textContent = label;
+            el.btnUpdateFFmpeg.disabled = false;
+            el.btnUpdateFFmpeg.classList.remove("hidden");
+          }
+          if (el.btnCopyUpdateCmd) el.btnCopyUpdateCmd.classList.add("hidden");
+        } else {
+          if (el.btnUpdateFFmpeg) el.btnUpdateFFmpeg.classList.add("hidden");
+          if (el.btnCopyUpdateCmd) {
+            if (u.updateCmd) {
+              el.btnCopyUpdateCmd.title = `Copy: ${u.updateCmd}`;
+              el.btnCopyUpdateCmd.classList.remove("hidden");
+            } else {
+              el.btnCopyUpdateCmd.classList.add("hidden");
+            }
+          }
+        }
+        if (el.lnkDownloadFFmpeg) {
+          el.lnkDownloadFFmpeg.classList.toggle("hidden", !u.downloadUrl);
+          if (u.downloadUrl) {
+            el.lnkDownloadFFmpeg.title = `Open ${u.downloadUrl}`;
+          }
+        }
+      }
+      return;
+    }
+    el.toolHealth.textContent = `FFmpeg ${ver} • Lossless stream copy`;
+    el.toolHealth.className = "tool-health ok";
+    if (el.toolUpdateBar) {
+      el.toolUpdateBar.classList.add("hidden");
+      el.toolUpdateBar.classList.remove("is-updating");
+    }
+  }
+
+  if (el.btnUpdateFFmpeg) {
+    el.btnUpdateFFmpeg.addEventListener("click", async () => {
+      try {
+        await window.api.updateFFmpeg();
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+  }
+
+  if (el.btnInstallFFmpeg) {
+    el.btnInstallFFmpeg.addEventListener("click", async () => {
+      try {
+        await window.api.installFFmpeg();
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    });
+  }
+
+  if (el.lnkPrereqDownload) {
+    el.lnkPrereqDownload.addEventListener("click", (e) => {
+      e.preventDefault();
+      const url = state && state.ffmpegUpdate && state.ffmpegUpdate.downloadUrl;
+      if (!url) return;
+      window.api.openExternalUrl(url).catch((err) => showToast(String(err), true));
+    });
+  }
+
+  if (el.btnCopyUpdateCmd) {
+    el.btnCopyUpdateCmd.addEventListener("click", async () => {
+      const cmd = state && state.ffmpegUpdate && state.ffmpegUpdate.updateCmd;
+      if (!cmd) return;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast(`Copied: ${cmd}`);
+      } catch {
+        showToast(`Run in terminal: ${cmd}`);
+      }
+    });
+  }
+
+  if (el.lnkDownloadFFmpeg) {
+    el.lnkDownloadFFmpeg.addEventListener("click", (e) => {
+      e.preventDefault();
+      const url = state && state.ffmpegUpdate && state.ffmpegUpdate.downloadUrl;
+      if (!url) return;
+      window.api.openExternalUrl(url).catch((err) => showToast(String(err), true));
+    });
+  }
+
   el.btnModeJoin.addEventListener("click", async () => renderState(await window.api.setMode("join")));
   el.btnModeSplit.addEventListener("click", async () => renderState(await window.api.setMode("split")));
 
@@ -2458,12 +2640,74 @@
   }
 
   // Export Modal & Actions
+  function stopExportTicker() {
+    if (exportTicker) {
+      clearInterval(exportTicker);
+      exportTicker = null;
+    }
+    el.exportProgressBar.classList.remove("is-active", "is-finalizing");
+  }
+
+  function renderExportProgressUI() {
+    const p = exportLastProg;
+    let pct = 2;
+    if (p && typeof p.pct === "number" && p.pct > 0) {
+      pct = Math.max(0, Math.min(100, p.pct));
+    } else if (p && p.total > 0) {
+      pct = Math.max(4, Math.min(100, (p.current / p.total) * 100));
+    }
+    const isFinalizing = !!(p && p.finalizing);
+    el.exportProgressBar.style.width = `${pct.toFixed(1)}%`;
+    el.exportProgressBar.classList.toggle("is-active", pct < 100);
+    el.exportProgressBar.classList.toggle("is-finalizing", isFinalizing);
+    if (el.exportPctText) {
+      el.exportPctText.textContent = `${Math.round(pct)}%`;
+    }
+    el.exportPhaseText.textContent = (p && p.phase) ? p.phase : "Starting lossless stream copy...";
+
+    if (el.exportMetaLeft) {
+      const leftParts = [];
+      if (p && p.totalSec > 0) {
+        const curSec = p.outSec > 0 ? Math.min(p.outSec, p.totalSec) : 0;
+        leftParts.push(`${fmtTime(curSec)} / ${fmtTime(p.totalSec)}`);
+      }
+      if (p && p.bytesDone > 0) {
+        leftParts.push(fmtBytes(p.bytesDone));
+      }
+      if (p && p.speedBytesS > 0) {
+        leftParts.push(`${fmtBytes(p.speedBytesS)}/s`);
+      }
+      el.exportMetaLeft.textContent = leftParts.join(" • ");
+    }
+
+    if (el.exportMetaRight) {
+      const elapsedSec = exportStartMs > 0 ? Math.max(0, (Date.now() - exportStartMs) / 1000) : 0;
+      const elapsedStr = `Elapsed ${elapsedSec.toFixed(1)}s`;
+      if (isFinalizing) {
+        el.exportMetaRight.textContent = `${elapsedStr} • Finalizing MP4...`;
+      } else if (pct >= 5 && pct < 99 && elapsedSec >= 0.4) {
+        const etaSec = (elapsedSec * (100 - pct)) / pct;
+        if (Number.isFinite(etaSec) && etaSec >= 0.1 && etaSec < 86400) {
+          const etaStr = etaSec < 60 ? `${etaSec.toFixed(1)}s` : fmtTime(etaSec);
+          el.exportMetaRight.textContent = `${elapsedStr} • ~${etaStr} left`;
+        } else {
+          el.exportMetaRight.textContent = elapsedStr;
+        }
+      } else {
+        el.exportMetaRight.textContent = elapsedStr;
+      }
+    }
+  }
+
   function openExportModalProgress() {
+    stopExportTicker();
+    exportStartMs = Date.now();
+    exportLastProg = { pct: 2, phase: "Starting lossless stream copy..." };
     el.modalTitle.textContent = state && state.mode === "split" ? "Exporting Split Clips" : "Exporting Joined Video";
     el.exportProgressArea.classList.remove("hidden");
     el.exportResultArea.classList.add("hidden");
-    el.exportProgressBar.style.width = "10%";
-    el.exportPhaseText.textContent = "Starting lossless stream copy...";
+    renderExportProgressUI();
+    exportTicker = setInterval(renderExportProgressUI, 250);
     el.btnCancelExport.classList.remove("hidden");
     el.btnRevealFolder.classList.add("hidden");
     el.btnDoneModal.classList.add("hidden");
@@ -2483,8 +2727,14 @@
   });
 
   el.btnCancelExport.addEventListener("click", () => window.api.cancelExport());
-  el.btnDoneModal.addEventListener("click", () => el.exportModal.classList.add("hidden"));
-  el.btnModalClose.addEventListener("click", () => el.exportModal.classList.add("hidden"));
+  el.btnDoneModal.addEventListener("click", () => {
+    stopExportTicker();
+    el.exportModal.classList.add("hidden");
+  });
+  el.btnModalClose.addEventListener("click", () => {
+    stopExportTicker();
+    el.exportModal.classList.add("hidden");
+  });
   el.btnRevealFolder.addEventListener("click", () => {
     if (state && state.lastExport && state.lastExport.files && state.lastExport.files.length > 0) {
       window.api.revealInExplorer(state.lastExport.files[0].path);
@@ -2786,14 +3036,43 @@
     drawTimeline();
   };
 
+  window.__onFFmpegUpdateStatus = (u) => {
+    if (!state) return;
+    state.ffmpegUpdate = u;
+    renderFFmpegUpdateUI(u, state.tools);
+  };
+
+  window.__onFFmpegUpdateDone = (info) => {
+    if (!info) return;
+    if (info.ok) {
+      if (info.installed) {
+        showToast(info.version ? `FFmpeg ${info.version} installed and ready!` : "FFmpeg installed and ready!");
+      } else if (info.version && info.previousVersion && info.version !== info.previousVersion) {
+        showToast(`FFmpeg updated to ${info.version}!`);
+      } else if (info.version) {
+        showToast(`FFmpeg is up to date (${info.version})`);
+      } else {
+        showToast("FFmpeg update completed");
+      }
+    } else if (info.error) {
+      showToast(info.error, true);
+    }
+  };
+
   window.__onExportProgress = (p) => {
     if (!p) return;
-    const pct = p.total > 0 ? Math.max(8, Math.round((p.current / p.total) * 100)) : 35;
-    el.exportProgressBar.style.width = `${pct}%`;
-    el.exportPhaseText.textContent = p.phase || "Copying streams...";
+    exportLastProg = p;
+    if (exportStartMs === 0) exportStartMs = Date.now();
+    if (!exportTicker && !el.exportModal.classList.contains("hidden")) {
+      exportTicker = setInterval(renderExportProgressUI, 250);
+    }
+    renderExportProgressUI();
   };
 
   window.__onExportDone = (info) => {
+    stopExportTicker();
+    exportLastProg = null;
+    exportStartMs = 0;
     if (info && info.cancelled) {
       el.exportModal.classList.add("hidden");
       showToast("Export cancelled");

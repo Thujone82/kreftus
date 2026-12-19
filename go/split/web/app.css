@@ -564,8 +564,15 @@ html[data-theme="light"] .btn-subtle {
   font-weight: 600;
 }
 
-.tool-health {
+.tool-health-wrap {
   margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-health {
   font-size: 12px;
   padding: 4px 10px;
   border-radius: 999px;
@@ -578,9 +585,79 @@ html[data-theme="light"] .btn-subtle {
   background: var(--keep-bg);
 }
 
+.tool-health.has-update {
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
 .tool-health.err {
   color: var(--drop-text);
   background: var(--drop-bg);
+}
+
+.tool-update-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  max-width: 100%;
+}
+
+.tool-update-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #f59e0b;
+  flex-shrink: 0;
+}
+
+.tool-update-bar.is-updating .tool-update-dot {
+  background: var(--accent);
+  animation: updateDotPulse 1s ease-in-out infinite;
+}
+
+@keyframes updateDotPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.75); }
+}
+
+.tool-update-text {
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.btn-update-ffmpeg {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--accent);
+}
+
+.btn-update-ffmpeg:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: var(--accent);
+}
+
+.btn-update-ffmpeg:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.tool-update-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tool-update-link:hover {
+  text-decoration: underline;
 }
 
 .prereq-card {
@@ -639,8 +716,39 @@ html[data-theme="light"] .btn-subtle {
   user-select: text;
 }
 
+.prereq-install-row {
+  margin-top: 2px;
+}
+
+.btn-install-ffmpeg {
+  height: 28px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+.btn-install-ffmpeg:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.prereq-install-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.prereq-install-status.is-updating .tool-update-dot {
+  background: var(--accent);
+  animation: updateDotPulse 1s ease-in-out infinite;
+}
+
 .prereq-actions {
   display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1577,6 +1685,32 @@ html[data-theme="light"] .segment-pills::-webkit-scrollbar-track {
   padding: 14px;
 }
 
+.progress-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+}
+
+.progress-phase {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.progress-pct {
+  font-size: 12.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
 .progress-track {
   width: 100%;
   height: 10px;
@@ -1587,15 +1721,61 @@ html[data-theme="light"] .segment-pills::-webkit-scrollbar-track {
 }
 
 .progress-fill {
+  position: relative;
   height: 100%;
   background: var(--accent-grad);
-  transition: width 0.2s ease;
+  transition: width 0.18s linear;
+  overflow: hidden;
 }
 
-.progress-phase {
-  margin-top: 10px;
+.progress-fill.is-active::after,
+.progress-fill.is-finalizing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: exportShimmer 1.35s ease-in-out infinite;
+}
+
+.progress-fill.is-finalizing::after {
+  animation-duration: 0.9s;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    transparent 100%
+  );
+}
+
+@keyframes exportShimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.progress-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 7px;
+  min-height: 16px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
-  font-size: 12.5px;
+}
+
+.progress-meta-row span:empty {
+  display: none;
 }
 
 .result-summary {
@@ -1884,6 +2064,8 @@ html[data-theme="light"] .ctx-menu {
   .btn-mini,
   .mode-btn,
   .btn-export::after,
+  .progress-fill::after,
+  .tool-update-dot,
   .is-pulsing {
     transition: none !important;
     animation: none !important;

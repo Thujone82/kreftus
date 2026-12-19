@@ -133,7 +133,16 @@
           <div class="format-chips">
             <span>MP4</span><span>MKV</span><span>MOV</span><span>WEBM</span><span>AVI</span><span>TS</span>
           </div>
-          <div id="toolHealth" class="tool-health">Checking FFmpeg...</div>
+          <div id="toolHealthWrap" class="tool-health-wrap">
+            <div id="toolHealth" class="tool-health">Checking FFmpeg...</div>
+            <div id="toolUpdateBar" class="tool-update-bar hidden">
+              <span id="toolUpdateDot" class="tool-update-dot" aria-hidden="true"></span>
+              <span id="toolUpdateText" class="tool-update-text"></span>
+              <button id="btnUpdateFFmpeg" class="btn-mini btn-update-ffmpeg hidden"></button>
+              <button id="btnCopyUpdateCmd" class="btn-mini hidden" title="Copy upgrade command">Copy Cmd</button>
+              <a id="lnkDownloadFFmpeg" class="tool-update-link" href="#">Download ↗</a>
+            </div>
+          </div>
 
           <!-- Prerequisite Setup Guide (shown automatically if ffmpeg/ffprobe is missing) -->
           <div id="prereqCard" class="prereq-card hidden">
@@ -142,6 +151,13 @@
               <span id="prereqFFmpeg" class="prereq-chip">✖ ffmpeg</span>
               <span id="prereqFFprobe" class="prereq-chip">✖ ffprobe</span>
             </div>
+            <div id="prereqInstallRow" class="prereq-install-row hidden">
+              <button id="btnInstallFFmpeg" class="btn btn-primary-sm btn-install-ffmpeg">Install FFmpeg</button>
+            </div>
+            <div id="prereqInstallStatus" class="prereq-install-status hidden">
+              <span class="tool-update-dot" aria-hidden="true"></span>
+              <span id="prereqInstallPhase">Installing FFmpeg...</span>
+            </div>
             <div class="prereq-cmd-row">
               <code id="prereqCmdText">winget install Gyan.FFmpeg</code>
               <button id="btnCopyWinget" class="btn-mini">Copy</button>
@@ -149,6 +165,7 @@
             <div class="prereq-actions">
               <button id="btnLocateFFmpeg" class="btn-mini">Locate ffmpeg.exe…</button>
               <button id="btnRecheckTools" class="btn-mini">Re-check</button>
+              <a id="lnkPrereqDownload" class="tool-update-link hidden" href="#">Download ↗</a>
             </div>
           </div>
         </div>
@@ -403,10 +420,17 @@
         </div>
         <div id="modalBody" class="modal-body">
           <div id="exportProgressArea">
+            <div class="progress-top-row">
+              <div id="exportPhaseText" class="progress-phase">Preparing lossless stream copy...</div>
+              <div id="exportPctText" class="progress-pct">0%</div>
+            </div>
             <div class="progress-track">
               <div id="exportProgressBar" class="progress-fill" style="width: 0%"></div>
             </div>
-            <div id="exportPhaseText" class="progress-phase">Preparing lossless stream copy...</div>
+            <div class="progress-meta-row">
+              <span id="exportMetaLeft"></span>
+              <span id="exportMetaRight"></span>
+            </div>
           </div>
           <div id="exportResultArea" class="hidden"></div>
         </div>
