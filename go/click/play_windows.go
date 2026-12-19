@@ -79,49 +79,13 @@ type keybdInputPacket struct {
 
 var errAborted = errors.New("aborted")
 
-func playEvents(events []Event, abort <-chan struct{}) error {
-	if len(events) == 0 {
-		return nil
-	}
-	procTimeBeginPeriod.Call(1)
-	defer procTimeEndPeriod.Call(1)
-
-	fromX, fromY, _ := cursorPos()
-	start := time.Now()
-	prev := time.Duration(0)
-	held := Kind(-1)
-	var heldAt time.Time
-	for _, ev := range events {
-		if !glide(fromX, fromY, ev.X, ev.Y, start.Add(prev), start.Add(ev.Offset), abort) {
-			return errAborted
-		}
-		if held >= 0 && isButtonUp(ev.Kind, held) {
-			if d := minClickHold - time.Since(heldAt); d > 0 {
-				if !sleepAbort(d, abort) {
-					return errAborted
-				}
-			}
-			held = -1
-		}
-		if ev.Kind != Move {
-			playOne(ev)
-			if isButtonDown(ev.Kind) {
-				held = ev.Kind
-				heldAt = time.Now()
-			}
-		}
-		fromX, fromY = ev.X, ev.Y
-		prev = ev.Offset
-	}
-	return nil
-}
-
 // playSteps executes a slice of high-level Steps with optional speed scaling
 // and step-index progress reporting. On abort or return, any buttons or modifiers
-// pressed during playback are guaranteed to be released.
-func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(idx int)) error {
+// pressed during playback are guaranteed to be released. It also returns the
+// number of SendInput calls that failed (for example due to UIPI elevation).
+func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(idx int)) (int, error) {
 	if len(steps) == 0 {
-		return nil
+		return 0, nil
 	}
 	if speed <= 0 {
 		speed = 1.0
@@ -140,7 +104,13 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 	var (
 		heldBtns = make(map[Button]bool)
 		heldVKs  = make(map[uint16]bool)
+		blocked  int
 	)
+	recordSend := func(ok bool) {
+		if !ok {
+			blocked++
+		}
+	}
 	defer func() {
 		// Safety release: ensure no mouse button or modifier key remains stuck down.
 		cx, cy, _ := cursorPos()
@@ -161,7 +131,7 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 
 	for idx, st := range steps {
 		if aborted(abort) {
-			return errAborted
+			return blocked, errAborted
 		}
 		if onStep != nil {
 			onStep(idx)
@@ -179,20 +149,20 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 				waitDur += scaleDur(st.HoldMs)
 			}
 			if waitDur > 0 && !sleepAbort(waitDur, abort) {
-				return errAborted
+				return blocked, errAborted
 			}
 
 		case StepClick, StepDoubleClick:
 			if st.Glide {
 				now := time.Now()
-				if !glide(fromX, fromY, st.X, st.Y, now, now.Add(delay), abort) {
-					return errAborted
+				if !glide(fromX, fromY, st.X, st.Y, now, now.Add(delay), abort, recordSend) {
+					return blocked, errAborted
 				}
 			} else {
 				if delay > 0 && !sleepAbort(delay, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
-				sendAbsolute(st.X, st.Y, 0, 0)
+				recordSend(sendAbsolute(st.X, st.Y, 0, 0))
 			}
 			fromX, fromY = st.X, st.Y
 			downFlag, upFlag := buttonFlags(st.Button)
@@ -202,19 +172,19 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 			}
 			for c := 0; c < clicks; c++ {
 				heldBtns[st.Button] = true
-				sendAbsolute(st.X, st.Y, downFlag, 0)
+				recordSend(sendAbsolute(st.X, st.Y, downFlag, 0))
 				tapHold := hold
 				if clicks == 2 && tapHold > 65*time.Millisecond {
 					tapHold = 50 * time.Millisecond
 				}
 				if !sleepAbort(tapHold, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
-				sendAbsolute(st.X, st.Y, upFlag, 0)
+				recordSend(sendAbsolute(st.X, st.Y, upFlag, 0))
 				heldBtns[st.Button] = false
 				if c == 0 && clicks == 2 {
 					if !sleepAbort(45*time.Millisecond, abort) {
-						return errAborted
+						return blocked, errAborted
 					}
 				}
 			}
@@ -222,30 +192,30 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 		case StepDrag:
 			if st.Glide {
 				now := time.Now()
-				if !glide(fromX, fromY, st.X, st.Y, now, now.Add(delay), abort) {
-					return errAborted
+				if !glide(fromX, fromY, st.X, st.Y, now, now.Add(delay), abort, recordSend) {
+					return blocked, errAborted
 				}
 			} else {
 				if delay > 0 && !sleepAbort(delay, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
-				sendAbsolute(st.X, st.Y, 0, 0)
+				recordSend(sendAbsolute(st.X, st.Y, 0, 0))
 			}
 			downFlag, upFlag := buttonFlags(st.Button)
 			heldBtns[st.Button] = true
-			sendAbsolute(st.X, st.Y, downFlag, 0)
+			recordSend(sendAbsolute(st.X, st.Y, downFlag, 0))
 			if !sleepAbort(minClickHold, abort) {
-				return errAborted
+				return blocked, errAborted
 			}
 			dragSpan := hold
 			if dragSpan < 80*time.Millisecond {
 				dragSpan = 120 * time.Millisecond
 			}
 			now := time.Now()
-			if !glide(st.X, st.Y, st.X2, st.Y2, now, now.Add(dragSpan), abort) {
-				return errAborted
+			if !glide(st.X, st.Y, st.X2, st.Y2, now, now.Add(dragSpan), abort, recordSend) {
+				return blocked, errAborted
 			}
-			sendAbsolute(st.X2, st.Y2, upFlag, 0)
+			recordSend(sendAbsolute(st.X2, st.Y2, upFlag, 0))
 			heldBtns[st.Button] = false
 			fromX, fromY = st.X2, st.Y2
 
@@ -256,24 +226,24 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 			}
 			if st.Glide && (targetX != fromX || targetY != fromY) {
 				now := time.Now()
-				if !glide(fromX, fromY, targetX, targetY, now, now.Add(delay), abort) {
-					return errAborted
+				if !glide(fromX, fromY, targetX, targetY, now, now.Add(delay), abort, recordSend) {
+					return blocked, errAborted
 				}
 			} else if delay > 0 {
 				if !sleepAbort(delay, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
 			}
 			wheelVal := st.Wheel
 			if wheelVal == 0 {
 				wheelVal = -120
 			}
-			sendAbsolute(targetX, targetY, mouseEventWheel, wheelVal)
+			recordSend(sendAbsolute(targetX, targetY, mouseEventWheel, wheelVal))
 			fromX, fromY = targetX, targetY
 
 		case StepKey:
 			if delay > 0 && !sleepAbort(delay, abort) {
-				return errAborted
+				return blocked, errAborted
 			}
 			vk := st.Key
 			if vk == 0 && st.KeyName != "" {
@@ -284,41 +254,41 @@ func playSteps(steps []Step, speed float64, abort <-chan struct{}, onStep func(i
 			modVKs := expandModVKs(st.Mods)
 			for _, mvk := range modVKs {
 				heldVKs[mvk] = true
-				sendKeyVK(mvk, false)
+				recordSend(sendKeyVK(mvk, false))
 			}
 			if vk != 0 {
 				heldVKs[vk] = true
-				sendKeyVK(vk, false)
+				recordSend(sendKeyVK(vk, false))
 				if !sleepAbort(hold, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
-				sendKeyVK(vk, true)
+				recordSend(sendKeyVK(vk, true))
 				heldVKs[vk] = false
 			}
 			for i := len(modVKs) - 1; i >= 0; i-- {
 				mvk := modVKs[i]
-				sendKeyVK(mvk, true)
+				recordSend(sendKeyVK(mvk, true))
 				heldVKs[mvk] = false
 			}
 
 		case StepText:
 			if delay > 0 && !sleepAbort(delay, abort) {
-				return errAborted
+				return blocked, errAborted
 			}
 			u16 := utf16.Encode([]rune(st.Text))
 			for _, code := range u16 {
 				if aborted(abort) {
-					return errAborted
+					return blocked, errAborted
 				}
-				sendUnicodeChar(code, false)
-				sendUnicodeChar(code, true)
+				recordSend(sendUnicodeChar(code, false))
+				recordSend(sendUnicodeChar(code, true))
 				if !sleepAbort(8*time.Millisecond, abort) {
-					return errAborted
+					return blocked, errAborted
 				}
 			}
 		}
 	}
-	return nil
+	return blocked, nil
 }
 
 func buttonFlags(btn Button) (downFlag, upFlag uint32) {
@@ -410,13 +380,16 @@ func cursorPos() (x, y int32, ok bool) {
 
 // glide moves in a straight line from the previous point to the next click,
 // arriving when the recorded travel time elapses.
-func glide(fromX, fromY, toX, toY int32, begin, end time.Time, abort <-chan struct{}) bool {
+func glide(fromX, fromY, toX, toY int32, begin, end time.Time, abort <-chan struct{}, recordSend func(bool)) bool {
 	if fromX == toX && fromY == toY {
 		return waitUntil(end, abort)
 	}
 	span := end.Sub(begin)
 	if span <= 0 {
-		sendAbsolute(toX, toY, 0, 0)
+		ok := sendAbsolute(toX, toY, 0, 0)
+		if recordSend != nil {
+			recordSend(ok)
+		}
 		return true
 	}
 	for {
@@ -425,10 +398,16 @@ func glide(fromX, fromY, toX, toY int32, begin, end time.Time, abort <-chan stru
 		}
 		elapsed := time.Since(begin)
 		if elapsed >= span {
-			sendAbsolute(toX, toY, 0, 0)
+			ok := sendAbsolute(toX, toY, 0, 0)
+			if recordSend != nil {
+				recordSend(ok)
+			}
 			return true
 		}
-		sendAbsolute(lerpCoord(fromX, toX, elapsed, span), lerpCoord(fromY, toY, elapsed, span), 0, 0)
+		ok := sendAbsolute(lerpCoord(fromX, toX, elapsed, span), lerpCoord(fromY, toY, elapsed, span), 0, 0)
+		if recordSend != nil {
+			recordSend(ok)
+		}
 		step := 8 * time.Millisecond
 		if remain := span - elapsed; remain < step {
 			step = remain
@@ -436,51 +415,6 @@ func glide(fromX, fromY, toX, toY int32, begin, end time.Time, abort <-chan stru
 		if !sleepAbort(step, abort) {
 			return false
 		}
-	}
-}
-
-func isButtonDown(k Kind) bool {
-	return k == LeftDown || k == RightDown || k == MiddleDown
-}
-
-func isButtonUp(k, down Kind) bool {
-	switch down {
-	case LeftDown:
-		return k == LeftUp
-	case RightDown:
-		return k == RightUp
-	case MiddleDown:
-		return k == MiddleUp
-	default:
-		return false
-	}
-}
-
-func playOne(ev Event) {
-	button := uint32(0)
-	data := int32(0)
-	switch ev.Kind {
-	case Move:
-	case LeftDown:
-		button = mouseEventLeftDown
-	case LeftUp:
-		button = mouseEventLeftUp
-	case RightDown:
-		button = mouseEventRightDown
-	case RightUp:
-		button = mouseEventRightUp
-	case MiddleDown:
-		button = mouseEventMiddleDown
-	case MiddleUp:
-		button = mouseEventMiddleUp
-	case Wheel:
-		button = mouseEventWheel
-		data = ev.Wheel
-	default:
-		return
-	}
-	if !sendAbsolute(ev.X, ev.Y, button, data) {
-		procSetCursorPos.Call(uintptr(ev.X), uintptr(ev.Y))
 	}
 }
 

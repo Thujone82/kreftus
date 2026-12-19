@@ -36,11 +36,63 @@ type ScheduleView struct {
 	Preview   []string `json:"preview"`
 }
 
+// StatusSnapshot is the lightweight status/progress payload pushed on ticks
+// and playback step transitions without re-serializing all macros and history.
+type StatusSnapshot struct {
+	State          string `json:"state"` // "idle" | "recording" | "countdown" | "playing"
+	StatusText     string `json:"statusText"`
+	Note           string `json:"note"`
+	PlayingStepIdx int    `json:"playingStepIdx"`
+	RecEvents      int    `json:"recEvents"`
+	RecElapsedMs   int64  `json:"recElapsedMs"`
+	CountdownRemMs int64  `json:"countdownRemMs"`
+}
+
 // PickPointResult is returned when the user picks a screen coordinate for a step.
 type PickPointResult struct {
 	X  int32 `json:"x"`
 	Y  int32 `json:"y"`
 	OK bool  `json:"ok"`
+}
+
+func (a *application) buildStatusSnapshot() StatusSnapshot {
+	a.mu.Lock()
+	curState := a.state
+	note := a.note
+	deadline := a.countdownDeadline
+	a.mu.Unlock()
+
+	stateStr := "idle"
+	var recEv int
+	var recEl int64
+	var cdRem int64
+
+	switch curState {
+	case stateRecording:
+		stateStr = "recording"
+		n, _, elapsed, _ := a.rec.snapshot()
+		recEv = n
+		recEl = elapsed.Milliseconds()
+	case stateCountdown:
+		stateStr = "countdown"
+		rem := time.Until(deadline)
+		if rem < 0 {
+			rem = 0
+		}
+		cdRem = rem.Milliseconds()
+	case statePlaying:
+		stateStr = "playing"
+	}
+
+	return StatusSnapshot{
+		State:          stateStr,
+		StatusText:     a.statusText(),
+		Note:           note,
+		PlayingStepIdx: int(a.playingStepIdx.Load()),
+		RecEvents:      recEv,
+		RecElapsedMs:   recEl,
+		CountdownRemMs: cdRem,
+	}
 }
 
 func (a *application) buildSnapshot() AppSnapshot {
@@ -69,37 +121,20 @@ func (a *application) buildSnapshot() AppSnapshot {
 		}
 	}
 
-	stateStr := "idle"
-	var recEv int
-	var recEl int64
-	var cdRem int64
-
-	switch a.state {
-	case stateRecording:
-		stateStr = "recording"
-		n, _, elapsed, _ := a.rec.snapshot()
-		recEv = n
-		recEl = elapsed.Milliseconds()
-	case stateCountdown:
-		stateStr = "countdown"
-		rem := time.Until(a.countdownDeadline)
-		if rem < 0 {
-			rem = 0
-		}
-		cdRem = rem.Milliseconds()
-	case statePlaying:
-		stateStr = "playing"
-	}
+	st := a.buildStatusSnapshot()
+	a.mu.Lock()
+	activeMacroID := a.activeMacroID
+	a.mu.Unlock()
 
 	return AppSnapshot{
-		State:          stateStr,
-		StatusText:     a.statusText(),
-		Note:           a.note,
-		ActiveMacroID:  a.activeMacroID,
-		PlayingStepIdx: int(a.playingStepIdx.Load()),
-		RecEvents:      recEv,
-		RecElapsedMs:   recEl,
-		CountdownRemMs: cdRem,
+		State:          st.State,
+		StatusText:     st.StatusText,
+		Note:           st.Note,
+		ActiveMacroID:  activeMacroID,
+		PlayingStepIdx: st.PlayingStepIdx,
+		RecEvents:      st.RecEvents,
+		RecElapsedMs:   st.RecElapsedMs,
+		CountdownRemMs: st.CountdownRemMs,
 		Macros:         macros,
 		Schedules:      schedViews,
 		Settings:       settings,
@@ -115,11 +150,20 @@ func (a *application) registerBridge() error {
 	}
 
 	_ = w.Bind("apiGetState", func() (AppSnapshot, error) {
+		a.mu.Lock()
+		warns := a.hotkeyWarnings
+		a.hotkeyWarnings = nil
+		a.mu.Unlock()
+		if len(warns) > 0 {
+			a.pushHotkeyWarnings(warns)
+		}
 		return a.buildSnapshot(), nil
 	})
 
 	_ = w.Bind("apiSelectMacro", func(id string) (AppSnapshot, error) {
+		a.mu.Lock()
 		a.activeMacroID = id
+		a.mu.Unlock()
 		return a.buildSnapshot(), nil
 	})
 
@@ -136,7 +180,9 @@ func (a *application) registerBridge() error {
 		if err != nil {
 			return Macro{}, err
 		}
+		a.mu.Lock()
 		a.activeMacroID = m.ID
+		a.mu.Unlock()
 		a.pushState()
 		return m, nil
 	})
@@ -150,7 +196,9 @@ func (a *application) registerBridge() error {
 		if err != nil {
 			return Macro{}, err
 		}
+		a.mu.Lock()
 		a.activeMacroID = saved.ID
+		a.mu.Unlock()
 		a.pushState()
 		return saved, nil
 	})
@@ -174,7 +222,9 @@ func (a *application) registerBridge() error {
 		if err != nil {
 			return Macro{}, err
 		}
+		a.mu.Lock()
 		a.activeMacroID = dup.ID
+		a.mu.Unlock()
 		a.pushState()
 		return dup, nil
 	})
@@ -183,6 +233,7 @@ func (a *application) registerBridge() error {
 		if err := a.store.DeleteMacro(id); err != nil {
 			return AppSnapshot{}, err
 		}
+		a.mu.Lock()
 		if a.activeMacroID == id {
 			macros, _, _, _ := a.store.Snapshot()
 			if len(macros) > 0 {
@@ -191,6 +242,7 @@ func (a *application) registerBridge() error {
 				a.activeMacroID = ""
 			}
 		}
+		a.mu.Unlock()
 		a.wakeScheduler()
 		return a.buildSnapshot(), nil
 	})
@@ -221,25 +273,32 @@ func (a *application) registerBridge() error {
 		if err != nil {
 			return Macro{}, err
 		}
+		a.mu.Lock()
 		a.activeMacroID = saved.ID
+		a.mu.Unlock()
 		a.pushState()
 		return saved, nil
 	})
 
 	_ = w.Bind("apiToggleRecord", func(appendToMacroID string) (AppSnapshot, error) {
 		a.dispatchUI(func() {
+			a.mu.Lock()
 			a.appendToMacroID = appendToMacroID
-			a.toggleRecord()
+			a.mu.Unlock()
+			a.toggleRecord(false)
 		})
 		return a.buildSnapshot(), nil
 	})
 
 	_ = w.Bind("apiStartPlay", func(macroID string, delayStr string, fromStep int) (AppSnapshot, error) {
+		a.mu.Lock()
 		if macroID != "" {
 			a.activeMacroID = macroID
 		}
+		activeID := a.activeMacroID
+		a.mu.Unlock()
 		a.dispatchUI(func() {
-			a.startCountdownWith(a.activeMacroID, delayStr, fromStep)
+			a.startCountdownWith(activeID, delayStr, fromStep)
 		})
 		return a.buildSnapshot(), nil
 	})
@@ -251,16 +310,31 @@ func (a *application) registerBridge() error {
 		return a.buildSnapshot(), nil
 	})
 
-	_ = w.Bind("apiPickPoint", func() (PickPointResult, error) {
+	_ = w.Bind("apiStartPickPoint", func(requestID string) error {
+		a.cancelActivePick()
 		abort := make(chan struct{})
-		a.dispatchUI(func() {
-			procShowWindow.Call(a.hwnd, swHide)
-		})
-		x, y, ok := PickNextClick(abort, 15*time.Second)
-		a.dispatchUI(func() {
-			a.showMainWindow()
-		})
-		return PickPointResult{X: x, Y: y, OK: ok}, nil
+		a.pickMu.Lock()
+		a.pickAbort = abort
+		a.pickMu.Unlock()
+
+		procShowWindow.Call(a.hwnd, swHide)
+		go func() {
+			x, y, ok := PickNextClick(abort, 15*time.Second)
+			a.pickMu.Lock()
+			if a.pickAbort == abort {
+				a.pickAbort = nil
+			}
+			a.pickMu.Unlock()
+
+			resJSON, _ := json.Marshal(PickPointResult{X: x, Y: y, OK: ok})
+			reqJSON, _ := json.Marshal(requestID)
+			js := fmt.Sprintf("window.__onPickPointResult && window.__onPickPointResult(%s, %s);", string(reqJSON), string(resJSON))
+			a.dispatchUI(func() {
+				a.showMainWindow()
+				a.wv.Eval(js)
+			})
+		}()
+		return nil
 	})
 
 	_ = w.Bind("apiSaveSchedule", func(sc Schedule) (ScheduleView, error) {
@@ -347,14 +421,19 @@ func (a *application) registerBridge() error {
 			}
 		}
 		a.dispatchUI(func() {
-			a.rebindHotkeys()
+			failed := a.rebindHotkeys()
 			a.applyKeepAwake()
+			if len(failed) > 0 {
+				a.pushHotkeyWarnings(failed)
+			}
 		})
 		return a.buildSnapshot(), nil
 	})
 
 	_ = w.Bind("apiClearHistory", func() (AppSnapshot, error) {
-		_ = a.store.ClearHistory()
+		if err := a.store.ClearHistory(); err != nil {
+			return AppSnapshot{}, err
+		}
 		return a.buildSnapshot(), nil
 	})
 

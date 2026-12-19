@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 )
 
-// Recording polls the cursor, mouse buttons, and keyboard from a normal goroutine.
-// A low-level hook, and raw input handled inside the window procedure, both
-// stall this process: Windows calls back into Go from inside a message-loop
-// syscall, and the window is marked "Not Responding".
+// Recording polls the cursor, mouse buttons, and keyboard from a normal goroutine,
+// and captures scroll wheel events on a separate dedicated raw-input message-only thread.
+// A low-level hook, or raw input handled on the WebView2 UI thread, both stall the
+// main message loop and mark the window "Not Responding".
 
 const (
 	vkLButton  = 0x01
@@ -21,13 +23,62 @@ const (
 	vkMButton  = 0x04
 	vkXButton1 = 0x05
 	vkXButton2 = 0x06
+
+	wmInput        = 0x00FF
+	gaRoot         = 2
+	ridInput       = 0x10000003
+	rimTypeMouse   = 0
+	riMouseWheel   = 0x0400
+	ridevRemove    = 0x00000001
+	ridevInputSink = 0x00000100
+	hwndMessage    = ^uintptr(2) // HWND_MESSAGE = (HWND)-3
 )
 
-type recorder struct {
-	started time.Time
-	stopCh  chan struct{}
-	doneCh  chan struct{}
+type rawInputDevice struct {
+	usUsagePage uint16
+	usUsage     uint16
+	dwFlags     uint32
+	hwndTarget  uintptr
 }
+
+type rawInputHeader struct {
+	dwType  uint32
+	dwSize  uint32
+	hDevice uintptr
+	wParam  uintptr
+}
+
+type rawMouse struct {
+	usFlags            uint16
+	pad                uint16
+	usButtonFlags      uint16
+	usButtonData       uint16
+	ulRawButtons       uint32
+	lLastX             int32
+	lLastY             int32
+	ulExtraInformation uint32
+}
+
+type rawInputMouse struct {
+	header rawInputHeader
+	mouse  rawMouse
+}
+
+type recorder struct {
+	started     time.Time
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	wheelHwnd   atomic.Uintptr
+	wheelDoneCh chan struct{}
+}
+
+var (
+	wheelClassOnce sync.Once
+	wheelClassCB   uintptr
+	wheelClassName = utf16Ptr("ClickRawWheelSink")
+	wheelActiveRec *recorder
+	wheelRecMu     sync.Mutex
+)
 
 var (
 	recMu      sync.Mutex
@@ -70,6 +121,12 @@ func (r *recorder) startWithOptions(hwnd uintptr, captureMouse, captureKeys bool
 	r.stopCh = make(chan struct{})
 	r.doneCh = make(chan struct{})
 	go pollInput(r.stopCh, r.doneCh)
+
+	if captureMouse {
+		r.wheelDoneCh = make(chan struct{})
+		r.wheelHwnd.Store(0)
+		go r.pollWheel(r.wheelDoneCh)
+	}
 	return nil
 }
 
@@ -99,6 +156,16 @@ func (r *recorder) stop() []RawEvent {
 		}
 		r.stopCh = nil
 		r.doneCh = nil
+	}
+	if r.wheelDoneCh != nil {
+		if h := r.wheelHwnd.Swap(0); h != 0 {
+			postMessage(h, wmClose, 0, 0)
+		}
+		select {
+		case <-r.wheelDoneCh:
+		case <-time.After(300 * time.Millisecond):
+		}
+		r.wheelDoneCh = nil
 	}
 	recMu.Lock()
 	defer recMu.Unlock()
@@ -227,15 +294,18 @@ func sampleInput(left, right, middle bool, keyWas *[256]bool) (bool, bool, bool)
 	if !doKeys {
 		return left, right, middle
 	}
-	// Ignore keystrokes typed while the Click window itself is in the foreground.
-	if selfHwnd != 0 && fg == selfHwnd {
-		for vk := uint16(0x08); vk <= 0xFE; vk++ {
-			if isPolledVK(vk) {
-				ks := readKey(uintptr(vk))
-				keyWas[vk] = ks.down
+	// Ignore keystrokes typed while the Click window (or any child WebView2 window) is in the foreground.
+	if selfHwnd != 0 && fg != 0 {
+		fgRoot, _, _ := procGetAncestor.Call(fg, gaRoot)
+		if fg == selfHwnd || fgRoot == selfHwnd {
+			for vk := uint16(0x08); vk <= 0xFE; vk++ {
+				if isPolledVK(vk) {
+					ks := readKey(uintptr(vk))
+					keyWas[vk] = ks.down
+				}
 			}
+			return left, right, middle
 		}
-		return left, right, middle
 	}
 
 	var kSamples [256]keySample
@@ -245,6 +315,11 @@ func sampleInput(left, right, middle bool, keyWas *[256]bool) (bool, bool, bool)
 		}
 	}
 
+	shiftDown := kSamples[vkLShift].down || kSamples[vkRShift].down
+	ctrlAltWinDown := kSamples[vkLControl].down || kSamples[vkRControl].down ||
+		kSamples[vkLMenu].down || kSamples[vkRMenu].down ||
+		kSamples[vkLWin].down || kSamples[vkRWin].down
+
 	recMu.Lock()
 	defer recMu.Unlock()
 	if !recOn {
@@ -253,12 +328,16 @@ func sampleInput(left, right, middle bool, keyWas *[256]bool) (bool, bool, bool)
 	// Process modifiers first so chord state is up to date before non-modifier keys on the same tick.
 	for vk := uint16(0x08); vk <= 0xFE; vk++ {
 		if isPolledVK(vk) && isModifierVK(vk) {
-			keyWas[vk] = applyVK(keyWas[vk], kSamples[vk], vk, tick)
+			keyWas[vk] = applyVK(keyWas[vk], kSamples[vk], vk, 0, tick)
 		}
 	}
 	for vk := uint16(0x08); vk <= 0xFE; vk++ {
 		if isPolledVK(vk) && !isModifierVK(vk) {
-			keyWas[vk] = applyVK(keyWas[vk], kSamples[vk], vk, tick)
+			var ch rune
+			if (kSamples[vk].down && !keyWas[vk]) || (!kSamples[vk].down && !keyWas[vk] && kSamples[vk].pressed) {
+				ch = resolveTypedRune(vk, fg, shiftDown, ctrlAltWinDown)
+			}
+			keyWas[vk] = applyVK(keyWas[vk], kSamples[vk], vk, ch, tick)
 		}
 	}
 	return left, right, middle
@@ -291,17 +370,55 @@ func applyKey(was bool, k keySample, downKind, upKind Kind, x, y int32, tick uin
 	return k.down
 }
 
-func applyVK(was bool, k keySample, vk uint16, tick uint32) bool {
+func applyVK(was bool, k keySample, vk uint16, ch rune, tick uint32) bool {
 	switch {
 	case k.down && !was:
-		appendKeySample(KeyDown, vk, tick)
+		appendKeySample(KeyDown, vk, ch, tick)
 	case !k.down && was:
-		appendKeySample(KeyUp, vk, tick)
+		appendKeySample(KeyUp, vk, 0, tick)
 	case !k.down && !was && k.pressed:
-		appendKeySample(KeyDown, vk, tick)
-		appendKeySample(KeyUp, vk, tick)
+		appendKeySample(KeyDown, vk, ch, tick)
+		appendKeySample(KeyUp, vk, 0, tick)
 	}
 	return k.down
+}
+
+// resolveTypedRune translates vk using the foreground window's keyboard layout
+// and current Shift/CapsLock state without mutating dead-key state.
+func resolveTypedRune(vk uint16, fgHwnd uintptr, shiftDown, ctrlAltWinDown bool) rune {
+	if ctrlAltWinDown || isModifierVK(vk) {
+		return 0
+	}
+	var keyState [256]byte
+	if shiftDown {
+		keyState[vkShift] = 0x80
+	}
+	if caps, _, _ := procGetKeyState.Call(uintptr(vkCapital)); caps&0x0001 != 0 {
+		keyState[vkCapital] = 0x01
+	}
+	scan, _, _ := procMapVirtualKeyW.Call(uintptr(vk), 0)
+	var tid uintptr
+	if fgHwnd != 0 {
+		tid, _, _ = procGetWindowThreadProcessId.Call(fgHwnd, 0)
+	}
+	hkl, _, _ := procGetKeyboardLayout.Call(tid)
+	var outBuf [4]uint16
+	// Flag 0x0004 (Win10 1607+) avoids disturbing dead-key state.
+	ret, _, _ := procToUnicodeEx.Call(
+		uintptr(vk),
+		scan,
+		uintptr(unsafe.Pointer(&keyState[0])),
+		uintptr(unsafe.Pointer(&outBuf[0])),
+		uintptr(len(outBuf)),
+		0x0004,
+		hkl,
+	)
+	runtime.KeepAlive(&keyState)
+	runtime.KeepAlive(&outBuf)
+	if int32(ret) == 1 && outBuf[0] >= 0x20 {
+		return rune(outBuf[0])
+	}
+	return 0
 }
 
 // notePointer is the test entry for pointer samples. flags uses the same
@@ -354,7 +471,7 @@ func appendSample(kind Kind, x, y, wheel int32, tick uint32) bool {
 	return true
 }
 
-func appendKeySample(kind Kind, vk uint16, tick uint32) {
+func appendKeySample(kind Kind, vk uint16, ch rune, tick uint32) {
 	if !recOn {
 		return
 	}
@@ -362,8 +479,130 @@ func appendKeySample(kind Kind, vk uint16, tick uint32) {
 		recOn = false
 		return
 	}
-	rawSlots[rawN] = RawEvent{Tick: tick, Kind: kind, VK: vk}
+	rawSlots[rawN] = RawEvent{Tick: tick, Kind: kind, VK: vk, Rune: ch}
 	rawN++
+}
+
+func (r *recorder) pollWheel(done chan<- struct{}) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	defer close(done)
+
+	inst, _, _ := procGetModuleHandleW.Call(0)
+	wheelClassOnce.Do(func() {
+		wheelClassCB = syscall.NewCallback(wheelSinkWndProc)
+		wc := wndClassEx{
+			cbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
+			lpfnWndProc:   wheelClassCB,
+			hInstance:     inst,
+			lpszClassName: wheelClassName,
+		}
+		procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+		runtime.KeepAlive(&wc)
+	})
+
+	wheelRecMu.Lock()
+	wheelActiveRec = r
+	wheelRecMu.Unlock()
+	defer func() {
+		wheelRecMu.Lock()
+		if wheelActiveRec == r {
+			wheelActiveRec = nil
+		}
+		wheelRecMu.Unlock()
+	}()
+
+	title := utf16Ptr("ClickRawWheelSink")
+	hwnd, _, _ := procCreateWindowExW.Call(
+		0,
+		uintptr(unsafe.Pointer(wheelClassName)),
+		uintptr(unsafe.Pointer(title)),
+		0,
+		0, 0, 0, 0,
+		hwndMessage, 0, inst, 0,
+	)
+	runtime.KeepAlive(title)
+	if hwnd == 0 {
+		return
+	}
+	r.wheelHwnd.Store(hwnd)
+
+	rid := rawInputDevice{
+		usUsagePage: 1, // HID_USAGE_PAGE_GENERIC
+		usUsage:     2, // HID_USAGE_GENERIC_MOUSE
+		dwFlags:     ridevInputSink,
+		hwndTarget:  hwnd,
+	}
+	regOK, _, _ := procRegisterRawInputDevices.Call(
+		uintptr(unsafe.Pointer(&rid)),
+		1,
+		unsafe.Sizeof(rid),
+	)
+	runtime.KeepAlive(&rid)
+	if regOK == 0 {
+		procDestroyWindow.Call(hwnd)
+		r.wheelHwnd.Store(0)
+		return
+	}
+
+	var m winMsg
+	for {
+		ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&m)), 0, 0, 0)
+		if int32(ret) <= 0 {
+			break
+		}
+		procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))
+		procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
+	}
+}
+
+func wheelSinkWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
+	switch msg {
+	case wmInput:
+		var raw rawInputMouse
+		size := uint32(unsafe.Sizeof(raw))
+		ret, _, _ := procGetRawInputData.Call(
+			lParam,
+			ridInput,
+			uintptr(unsafe.Pointer(&raw)),
+			uintptr(unsafe.Pointer(&size)),
+			unsafe.Sizeof(rawInputHeader{}),
+		)
+		runtime.KeepAlive(&raw)
+		if int32(ret) > 0 && raw.header.dwType == rimTypeMouse && (raw.mouse.usButtonFlags&riMouseWheel) != 0 {
+			delta := int16(raw.mouse.usButtonData)
+			if delta != 0 {
+				x, y, ok := cursorPos()
+				if ok {
+					recMu.Lock()
+					if recOn && recMouse {
+						tick := uint32(time.Since(recStart) / time.Millisecond)
+						appendSample(Wheel, x, y, int32(delta), tick)
+					}
+					recMu.Unlock()
+				}
+			}
+		}
+		return 0
+	case wmClose:
+		rid := rawInputDevice{
+			usUsagePage: 1,
+			usUsage:     2,
+			dwFlags:     ridevRemove,
+			hwndTarget:  0,
+		}
+		procRegisterRawInputDevices.Call(
+			uintptr(unsafe.Pointer(&rid)),
+			1,
+			unsafe.Sizeof(rid),
+		)
+		runtime.KeepAlive(&rid)
+		procDestroyWindow.Call(hwnd)
+		procPostQuitMessage.Call(0)
+		return 0
+	}
+	ret, _, _ := procDefWindowProcW.Call(hwnd, msg, wParam, lParam)
+	return ret
 }
 
 func pointInRecordedWindow(x, y int32) bool {

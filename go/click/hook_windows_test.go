@@ -5,7 +5,35 @@ package main
 import (
 	"testing"
 	"time"
+	"unsafe"
 )
+
+func TestRawInputStructSizes(t *testing.T) {
+	hdr := unsafe.Sizeof(rawInputHeader{})
+	mouse := unsafe.Sizeof(rawMouse{})
+	dev := unsafe.Sizeof(rawInputDevice{})
+	if mouse != 24 {
+		t.Fatalf("rawMouse size = %d, want 24", mouse)
+	}
+	switch unsafe.Sizeof(uintptr(0)) {
+	case 8:
+		if hdr != 24 {
+			t.Fatalf("rawInputHeader size = %d, want 24", hdr)
+		}
+		if dev != 16 {
+			t.Fatalf("rawInputDevice size = %d, want 16", dev)
+		}
+	case 4:
+		if hdr != 16 {
+			t.Fatalf("rawInputHeader size = %d, want 16", hdr)
+		}
+		if dev != 12 {
+			t.Fatalf("rawInputDevice size = %d, want 12", dev)
+		}
+	default:
+		t.Fatalf("unexpected pointer size %d", unsafe.Sizeof(uintptr(0)))
+	}
+}
 
 func TestNotePointerSkipsClicksOnWindow(t *testing.T) {
 	recOn = false

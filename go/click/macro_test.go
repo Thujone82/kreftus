@@ -5,47 +5,6 @@ import (
 	"time"
 )
 
-func TestBuildEmpty(t *testing.T) {
-	if got := Build(nil); got != nil {
-		t.Fatalf("nil: %#v", got)
-	}
-	if got := Build([]RawEvent{}); got != nil {
-		t.Fatalf("empty: %#v", got)
-	}
-}
-
-func TestBuildKeepsTravelTimeAndDropsPath(t *testing.T) {
-	raw := []RawEvent{
-		{Tick: 1000, Kind: Move, X: 10, Y: 20},
-		{Tick: 1100, Kind: Move, X: 40, Y: 50},
-		{Tick: 1500, Kind: LeftDown, X: 80, Y: 90},
-		{Tick: 1700, Kind: LeftUp, X: 80, Y: 90},
-	}
-	got := Build(raw)
-	if len(got) != 2 {
-		t.Fatalf("len %d: %+v", len(got), got)
-	}
-	if got[0].Kind != LeftDown || got[0].Offset != 1500*time.Millisecond || got[0].X != 80 || got[0].Y != 90 {
-		t.Fatalf("down %+v", got[0])
-	}
-	if got[1].Kind != LeftUp || got[1].Offset != 1700*time.Millisecond {
-		t.Fatalf("up %+v", got[1])
-	}
-}
-
-func TestBuildDropsTrailingMoves(t *testing.T) {
-	raw := []RawEvent{
-		{Tick: 0, Kind: LeftUp, X: 1, Y: 1},
-		{Tick: 5, Kind: Move, X: 1, Y: 1},
-		{Tick: 15, Kind: Move, X: 2, Y: 2},
-		{Tick: 25, Kind: Move, X: 9, Y: 9},
-	}
-	got := Build(raw)
-	if len(got) != 1 || got[0].Kind != LeftUp || got[0].Offset != 0 {
-		t.Fatalf("%+v", got)
-	}
-}
-
 func TestLerpCoord(t *testing.T) {
 	span := 200 * time.Millisecond
 	if got := lerpCoord(0, 100, 0, span); got != 0 {
@@ -62,18 +21,6 @@ func TestLerpCoord(t *testing.T) {
 	}
 	if got := lerpCoord(3, 9, 0, 0); got != 9 {
 		t.Fatalf("zero span %d", got)
-	}
-}
-
-func TestBuildWheel(t *testing.T) {
-	got := Build([]RawEvent{{
-		Tick: 5, Kind: Wheel, X: 9, Y: 8, Wheel: -120,
-	}})
-	if len(got) != 1 {
-		t.Fatalf("len %d", len(got))
-	}
-	if got[0].Offset != 5*time.Millisecond || got[0].Kind != Wheel || got[0].Wheel != -120 || got[0].X != 9 || got[0].Y != 8 {
-		t.Fatalf("%+v", got[0])
 	}
 }
 

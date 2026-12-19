@@ -120,7 +120,7 @@ func (m Macro) DurationMs() int64 {
 		if d := s.EffectiveDelayMs(i); d > 0 {
 			total += d
 		}
-		if s.HoldMs > 0 && s.Type != StepWait {
+		if s.HoldMs > 0 {
 			total += s.HoldMs
 		}
 	}
@@ -369,9 +369,42 @@ func VKName(vk uint16) string {
 	}
 }
 
-// NameToVK resolves a key name (such as "Enter", "A", "F5") to its Virtual-Key code.
+// NameToVK resolves a key name (such as "Enter", "A", "F5") or chord string
+// (such as "Ctrl+Shift+S") to its primary non-modifier Virtual-Key code.
 func NameToVK(name string) (uint16, bool) {
 	n := strings.TrimSpace(name)
+	if n == "" {
+		return 0, false
+	}
+	if strings.Contains(n, "+") {
+		parts := strings.Split(n, "+")
+		for i := len(parts) - 1; i >= 0; i-- {
+			tok := strings.TrimSpace(parts[i])
+			if tok == "" {
+				continue
+			}
+			low := strings.ToLower(tok)
+			if low == "ctrl" || low == "control" || low == "alt" || low == "shift" || low == "win" || low == "meta" {
+				continue
+			}
+			n = tok
+			break
+		}
+	}
+	switch strings.ToLower(n) {
+	case "escape":
+		return vkEscape, true
+	case "return":
+		return vkReturn, true
+	case "arrowup":
+		return vkUp, true
+	case "arrowdown":
+		return vkDown, true
+	case "arrowleft":
+		return vkLeft, true
+	case "arrowright":
+		return vkRight, true
+	}
 	if len(n) == 1 {
 		ch := n[0]
 		if ch >= 'a' && ch <= 'z' {
@@ -480,6 +513,7 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 		active bool
 		vk     uint16
 		mods   Mods
+		ch     rune
 		tick   uint32
 	}
 
@@ -494,7 +528,7 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 		soloModT   uint32
 	)
 
-	emitStep := func(s Step, startTick, endTick uint32) {
+	emitStepWithRune := func(s Step, startTick, endTick uint32, typedRune rune) {
 		delay := int64(0)
 		if startTick >= lastTick {
 			delay = int64(startTick - lastTick)
@@ -507,6 +541,18 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 			lastTick = startTick
 		}
 
+		// Coalesce two rapid same-button clicks at nearly the same position into StepDoubleClick.
+		if opts.DoubleClickMs > 0 && s.Type == StepClick && len(steps) > 0 {
+			prev := &steps[len(steps)-1]
+			if prev.Type == StepClick && prev.Button == s.Button &&
+				s.DelayMs <= opts.DoubleClickMs &&
+				abs32(s.X-prev.X) <= opts.DragThresholdPx &&
+				abs32(s.Y-prev.Y) <= opts.DragThresholdPx {
+				prev.Type = StepDoubleClick
+				return
+			}
+		}
+
 		// Coalesce consecutive wheel steps in the same direction within 250ms
 		if s.Type == StepWheel && len(steps) > 0 {
 			prev := &steps[len(steps)-1]
@@ -517,9 +563,18 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 			}
 		}
 
-		// Coalesce printable key taps into a StepText when MergeTyping is on
+		// Coalesce printable key taps into a StepText when MergeTyping is on.
 		if opts.MergeTyping && s.Type == StepKey && s.HoldMs < 350 {
-			if ch, ok := vkToPrintable(s.Key, s.Mods); ok {
+			var ch rune
+			var ok bool
+			if typedRune != 0 && s.Mods&(ModCtrl|ModAlt|ModWin) == 0 {
+				ch = typedRune
+				ok = true
+			} else if b, okUS := vkToPrintable(s.Key, s.Mods); okUS {
+				ch = rune(b)
+				ok = true
+			}
+			if ok {
 				if len(steps) > 0 {
 					prev := &steps[len(steps)-1]
 					if prev.Type == StepText && s.DelayMs <= opts.TextMergeGapMs {
@@ -537,6 +592,9 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 		}
 
 		steps = append(steps, s)
+	}
+	emitStep := func(s Step, startTick, endTick uint32) {
+		emitStepWithRune(s, startTick, endTick, 0)
 	}
 
 	for _, ev := range raw {
@@ -647,6 +705,7 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 					active: true,
 					vk:     ev.VK,
 					mods:   heldMods,
+					ch:     ev.Rune,
 					tick:   ev.Tick,
 				}
 			}
@@ -692,13 +751,13 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 			if ev.Tick > pk.tick {
 				hold = int64(ev.Tick - pk.tick)
 			}
-			emitStep(Step{
+			emitStepWithRune(Step{
 				Type:    StepKey,
 				Key:     pk.vk,
 				KeyName: FormatChord(pk.mods, pk.vk),
 				Mods:    pk.mods,
 				HoldMs:  hold,
-			}, pk.tick, ev.Tick)
+			}, pk.tick, ev.Tick, pk.ch)
 		}
 	}
 
@@ -714,26 +773,53 @@ func BuildSteps(raw []RawEvent, opts BuildOptions) []Step {
 		}, mouseDown.tick, mouseDown.tick)
 	}
 	for _, pk := range keysDown {
-		emitStep(Step{
+		emitStepWithRune(Step{
 			Type:    StepKey,
 			Key:     pk.vk,
 			KeyName: FormatChord(pk.mods, pk.vk),
 			Mods:    pk.mods,
-		}, pk.tick, pk.tick)
+		}, pk.tick, pk.tick, pk.ch)
 	}
 
 	return steps
 }
 
-// TrimTrailingHotkey strips any trailing key events that belong to the
-// Alt+Shift+_ or Alt+Shift+) stop hotkey chord pressed to end recording.
-func TrimTrailingHotkey(raw []RawEvent) []RawEvent {
+func hotkeyModsToMods(u uint32) Mods {
+	var m Mods
+	if u&0x0001 != 0 { // MOD_ALT
+		m |= ModAlt
+	}
+	if u&0x0002 != 0 { // MOD_CONTROL
+		m |= ModCtrl
+	}
+	if u&0x0004 != 0 { // MOD_SHIFT
+		m |= ModShift
+	}
+	if u&0x0008 != 0 { // MOD_WIN
+		m |= ModWin
+	}
+	return m
+}
+
+// TrimTrailingHotkey strips trailing key events belonging to the configured
+// stop-recording hotkey chord within a short 600ms tail window.
+func TrimTrailingHotkey(raw []RawEvent, hk HotkeyBinding) []RawEvent {
+	if len(raw) == 0 || hk.VK == 0 {
+		return raw
+	}
+	reqMods := hotkeyModsToMods(hk.Mods)
+	endTick := raw[len(raw)-1].Tick
 	for len(raw) > 0 {
 		last := raw[len(raw)-1]
 		if last.Kind != KeyDown && last.Kind != KeyUp {
 			break
 		}
-		if isModifierVK(last.VK) || last.VK == vkOEMMinusVK || last.VK == '0' || last.VK == '9' {
+		if endTick >= last.Tick && endTick-last.Tick > 600 {
+			break
+		}
+		isHotkeyVK := last.VK == hk.VK
+		isReqMod := isModifierVK(last.VK) && (canonicalModVK(last.VK)&reqMods) != 0
+		if isHotkeyVK || isReqMod {
 			raw = raw[:len(raw)-1]
 			continue
 		}

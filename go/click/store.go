@@ -281,7 +281,9 @@ func (s *Store) DeleteMacro(id string) error {
 		}
 	}
 	if schedChanged {
-		_ = writeJSONAtomic(s.schedulesPath(), s.schedules)
+		if err := writeJSONAtomic(s.schedulesPath(), s.schedules); err != nil {
+			return err
+		}
 	}
 	return writeJSONAtomic(s.macrosPath(), s.macros)
 }
@@ -303,6 +305,13 @@ func (s *Store) UpsertSchedule(sc Schedule, now time.Time) (Schedule, error) {
 		}
 	}
 	sc.Name = NextScheduleName(s.schedules, baseName, sc.ID)
+	existingIdx := -1
+	for i := range s.schedules {
+		if s.schedules[i].ID == sc.ID {
+			existingIdx = i
+			break
+		}
+	}
 	sc.Start = sc.Start.Local()
 	if sc.EndAt != nil {
 		t := sc.EndAt.Local()
@@ -331,27 +340,43 @@ func (s *Store) UpsertSchedule(sc Schedule, now time.Time) (Schedule, error) {
 	if sc.Repeat == "" {
 		sc.Repeat = RepeatNone
 	}
-	sc.NextRun = ComputeNextRun(sc, now)
-
-	replaced := false
-	for i := range s.schedules {
-		if s.schedules[i].ID == sc.ID {
-			s.schedules[i] = sc
-			replaced = true
-			break
+	if existingIdx >= 0 {
+		existing := s.schedules[existingIdx]
+		if sc.Repeat == RepeatNone && !sc.Start.Equal(existing.Start) {
+			// Rescheduling a one-shot to a new start time resets its completion state so it can fire again.
+			sc.RunCount = 0
+			sc.LastRun = nil
+		} else {
+			if sc.LastRun == nil {
+				sc.LastRun = existing.LastRun
+			}
+			if sc.LastResult == "" {
+				sc.LastResult = existing.LastResult
+			}
+			if sc.RunCount == 0 && existing.RunCount > 0 {
+				sc.RunCount = existing.RunCount
+			}
 		}
 	}
-	if !replaced {
+	sc.NextRun = ComputeNextRun(sc, now)
+
+	if existingIdx >= 0 {
+		s.schedules[existingIdx] = sc
+	} else {
 		s.schedules = append(s.schedules, sc)
 	}
 	return sc, writeJSONAtomic(s.schedulesPath(), s.schedules)
 }
 
-// UpdateSchedules persists bulk schedule runtime updates (such as RunCount, LastRun, NextRun).
-func (s *Store) UpdateSchedules(fn func(schedules []Schedule) []Schedule) error {
+// UpdateSchedules runs fn on the stored schedules and writes schedules.json only if changed is true.
+func (s *Store) UpdateSchedules(fn func(schedules []Schedule) ([]Schedule, bool)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.schedules = fn(s.schedules)
+	next, changed := fn(s.schedules)
+	s.schedules = next
+	if !changed {
+		return nil
+	}
 	return writeJSONAtomic(s.schedulesPath(), s.schedules)
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +140,175 @@ func TestStoreNormalizesScheduleToLocal(t *testing.T) {
 	}
 	if scheds[0].Start.Location() != time.Local {
 		t.Fatalf("reloaded schedule start not localized: %v", scheds[0].Start.Location())
+	}
+}
+
+func TestScheduleOvernightWindow(t *testing.T) {
+	// Overnight window: 22:00 to 06:00
+	ws := &TimeOfDay{Hour: 22, Minute: 0}
+	we := &TimeOfDay{Hour: 6, Minute: 0}
+
+	baseDay := time.Date(2026, 11, 4, 10, 0, 0, 0, time.Local) // inside excluded gap
+	sc := Schedule{
+		ID:          "overnight",
+		MacroID:     "m1",
+		Enabled:     true,
+		Start:       baseDay,
+		Repeat:      RepeatEveryInterval,
+		IntervalMs:  int64(30 * time.Minute / time.Millisecond),
+		WindowStart: ws,
+		WindowEnd:   we,
+	}
+	next := ComputeNextRun(sc, baseDay.Add(-time.Minute))
+	if next == nil || next.Hour() != 22 || next.Minute() != 0 {
+		t.Fatalf("10:00 should advance to 22:00, got %v", next)
+	}
+
+	// 23:30 should be allowed as-is
+	late := time.Date(2026, 11, 4, 23, 30, 0, 0, time.Local)
+	sc.Start = late
+	if got := ComputeNextRun(sc, late.Add(-time.Minute)); got == nil || got.Hour() != 23 || got.Minute() != 30 {
+		t.Fatalf("23:30 should be allowed, got %v", got)
+	}
+
+	// 02:00 should be allowed as-is
+	early := time.Date(2026, 11, 5, 2, 0, 0, 0, time.Local)
+	sc.Start = early
+	if got := ComputeNextRun(sc, early.Add(-time.Minute)); got == nil || got.Hour() != 2 || got.Minute() != 0 {
+		t.Fatalf("02:00 should be allowed, got %v", got)
+	}
+}
+
+func TestStoreUpsertSchedulePreservesProgress(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Now().Local()
+	last := now.Add(-15 * time.Minute)
+	sc, err := st.UpsertSchedule(Schedule{
+		MacroID:    "m1",
+		Name:       "Run Limit",
+		Enabled:    true,
+		Start:      now.Add(-time.Hour),
+		Repeat:     RepeatEveryInterval,
+		IntervalMs: 900000,
+		End:        EndAfterRuns,
+		EndRuns:    5,
+		RunCount:   3,
+		LastRun:    &last,
+		LastResult: "done",
+	}, now)
+	if err != nil {
+		t.Fatalf("UpsertSchedule create: %v", err)
+	}
+
+	// Simulate editing from UI form (which omits RunCount, LastRun, LastResult)
+	edited, err := st.UpsertSchedule(Schedule{
+		ID:         sc.ID,
+		MacroID:    sc.MacroID,
+		Name:       "Run Limit Renamed",
+		Enabled:    true,
+		Start:      sc.Start,
+		Repeat:     sc.Repeat,
+		IntervalMs: sc.IntervalMs,
+		End:        sc.End,
+		EndRuns:    sc.EndRuns,
+	}, now)
+	if err != nil {
+		t.Fatalf("UpsertSchedule edit: %v", err)
+	}
+	if edited.RunCount != 3 || edited.LastRun == nil || !edited.LastRun.Equal(last) || edited.LastResult != "done" {
+		t.Fatalf("expected runtime progress preserved, got RunCount=%d LastRun=%v LastResult=%q",
+			edited.RunCount, edited.LastRun, edited.LastResult)
+	}
+
+	// Changing Start on a completed RepeatNone schedule resets RunCount & LastRun
+	oneShotStart := now.Add(-time.Hour)
+	osSc, err := st.UpsertSchedule(Schedule{
+		MacroID:  "m1",
+		Name:     "OneShot",
+		Enabled:  false,
+		Start:    oneShotStart,
+		Repeat:   RepeatNone,
+		RunCount: 1,
+		LastRun:  &last,
+	}, now)
+	if err != nil {
+		t.Fatalf("UpsertSchedule one-shot: %v", err)
+	}
+	newStart := now.Add(time.Hour)
+	resched, err := st.UpsertSchedule(Schedule{
+		ID:      osSc.ID,
+		MacroID: "m1",
+		Name:    "OneShot",
+		Enabled: true,
+		Start:   newStart,
+		Repeat:  RepeatNone,
+	}, now)
+	if err != nil {
+		t.Fatalf("UpsertSchedule reschedule: %v", err)
+	}
+	if resched.RunCount != 0 || resched.LastRun != nil || resched.NextRun == nil {
+		t.Fatalf("expected rescheduled one-shot reset, got RunCount=%d LastRun=%v NextRun=%v",
+			resched.RunCount, resched.LastRun, resched.NextRun)
+	}
+}
+
+func TestRepeatNoneMissedASAPNoDoubleFire(t *testing.T) {
+	now := time.Now().Local()
+	sc := Schedule{
+		ID:      "missed_once",
+		MacroID: "m1",
+		Enabled: true,
+		Start:   now.Add(-10 * time.Minute),
+		Repeat:  RepeatNone,
+		Missed:  MissedRunOnceASAP,
+	}
+	// Tentative advancement as done in onSchedulerCheckDue
+	sim := sc
+	tRun := now
+	sim.LastRun = &tRun
+	sim.RunCount++
+	if next := ComputeNextRun(sim, now.Add(time.Second)); next != nil {
+		t.Fatalf("expected nil next run after tentative advancement, got %v", next)
+	}
+}
+
+func TestStoreUpdateSchedulesSkipsUnchangedWrite(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewStore(dir)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Now().Local()
+	if _, err := st.UpsertSchedule(Schedule{
+		MacroID: "m1",
+		Name:    "Unchanged",
+		Enabled: true,
+		Start:   now.Add(time.Hour),
+		Repeat:  RepeatNone,
+	}, now); err != nil {
+		t.Fatalf("UpsertSchedule: %v", err)
+	}
+	path := st.schedulesPath()
+	// Set an older mtime so we can detect if a write occurs
+	oldTime := now.Add(-10 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(path, oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+
+	if err := st.UpdateSchedules(func(schedules []Schedule) ([]Schedule, bool) {
+		return schedules, false
+	}); err != nil {
+		t.Fatalf("UpdateSchedules no-op: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !info.ModTime().Equal(oldTime) {
+		t.Fatalf("schedules.json was rewritten even though changed=false (got %v, want %v)", info.ModTime(), oldTime)
 	}
 }

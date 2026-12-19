@@ -35,15 +35,15 @@ func TestBuildStepsFourClicksAndDrag(t *testing.T) {
 	raw := []RawEvent{
 		{Tick: 100, Kind: LeftDown, X: 200, Y: 300},
 		{Tick: 150, Kind: LeftUp, X: 201, Y: 300},
-		{Tick: 300, Kind: LeftDown, X: 201, Y: 301},
-		{Tick: 340, Kind: LeftUp, X: 201, Y: 301},
-		{Tick: 500, Kind: LeftDown, X: 202, Y: 301},
-		{Tick: 540, Kind: LeftUp, X: 202, Y: 301},
-		{Tick: 700, Kind: LeftDown, X: 202, Y: 301},
-		{Tick: 740, Kind: LeftUp, X: 202, Y: 301},
+		{Tick: 700, Kind: LeftDown, X: 201, Y: 301},
+		{Tick: 740, Kind: LeftUp, X: 201, Y: 301},
+		{Tick: 1300, Kind: LeftDown, X: 202, Y: 301},
+		{Tick: 1340, Kind: LeftUp, X: 202, Y: 301},
+		{Tick: 1900, Kind: LeftDown, X: 202, Y: 301},
+		{Tick: 1940, Kind: LeftUp, X: 202, Y: 301},
 		// Drag from (400,400) to (550,480)
-		{Tick: 900, Kind: RightDown, X: 400, Y: 400},
-		{Tick: 1200, Kind: RightUp, X: 550, Y: 480},
+		{Tick: 2500, Kind: RightDown, X: 400, Y: 400},
+		{Tick: 2800, Kind: RightUp, X: 550, Y: 480},
 	}
 	steps := BuildSteps(raw, DefaultBuildOptions(true))
 	if len(steps) != 5 {
@@ -155,6 +155,100 @@ func TestNextScheduleNameCollisionAvoidance(t *testing.T) {
 	// Updating s1 with its own name should not increment
 	if same := NextScheduleName(scheds, "Macro 103026 04", "s1"); same != "Macro 103026 04" {
 		t.Fatalf("updating existing schedule should keep name, got %q", same)
+	}
+}
+
+func TestBuildStepsDoubleClickCoalescing(t *testing.T) {
+	raw := []RawEvent{
+		// Two rapid left clicks within DoubleClickMs & DragThresholdPx -> coalesced to StepDoubleClick
+		{Tick: 100, Kind: LeftDown, X: 300, Y: 400},
+		{Tick: 140, Kind: LeftUp, X: 300, Y: 400},
+		{Tick: 260, Kind: LeftDown, X: 302, Y: 401},
+		{Tick: 300, Kind: LeftUp, X: 302, Y: 401},
+		// Third rapid click should NOT merge into the double-click
+		{Tick: 420, Kind: LeftDown, X: 302, Y: 401},
+		{Tick: 460, Kind: LeftUp, X: 302, Y: 401},
+		// Click far away within DoubleClickMs should NOT merge
+		{Tick: 560, Kind: LeftDown, X: 400, Y: 401},
+		{Tick: 600, Kind: LeftUp, X: 400, Y: 401},
+	}
+	steps := BuildSteps(raw, DefaultBuildOptions(true))
+	if len(steps) != 3 {
+		t.Fatalf("expected 3 steps, got %d: %+v", len(steps), steps)
+	}
+	if steps[0].Type != StepDoubleClick || steps[0].Button != ButtonLeft {
+		t.Fatalf("step 0 want double_click, got %+v", steps[0])
+	}
+	if steps[1].Type != StepClick || steps[2].Type != StepClick {
+		t.Fatalf("steps 1 & 2 want clicks, got %+v / %+v", steps[1], steps[2])
+	}
+}
+
+func TestBuildStepsRawRuneTextMerge(t *testing.T) {
+	raw := []RawEvent{
+		{Tick: 10, Kind: KeyDown, VK: 'E', Rune: 'é'},
+		{Tick: 40, Kind: KeyUp, VK: 'E'},
+		{Tick: 80, Kind: KeyDown, VK: 'A', Rune: 'A'}, // e.g. CapsLock on
+		{Tick: 110, Kind: KeyUp, VK: 'A'},
+	}
+	steps := BuildSteps(raw, DefaultBuildOptions(true))
+	if len(steps) != 1 || steps[0].Type != StepText || steps[0].Text != "éA" {
+		t.Fatalf("expected text %q, got %+v", "éA", steps)
+	}
+}
+
+func TestTrimTrailingHotkeyPrecision(t *testing.T) {
+	hk := HotkeyBinding{Mods: 0x0001 | 0x0004, VK: vkOEMMinusVK, Text: "Alt+Shift+_"} // Alt+Shift+_
+	raw := []RawEvent{
+		{Tick: 100, Kind: KeyDown, VK: '0'},
+		{Tick: 140, Kind: KeyUp, VK: '0'},
+		{Tick: 200, Kind: KeyDown, VK: '9'},
+		{Tick: 240, Kind: KeyUp, VK: '9'},
+		{Tick: 300, Kind: KeyDown, VK: vkOEMMinusVK},
+		{Tick: 340, Kind: KeyUp, VK: vkOEMMinusVK},
+		// Trailing stop hotkey chord > 600ms later
+		{Tick: 1200, Kind: KeyDown, VK: vkLMenu},
+		{Tick: 1210, Kind: KeyDown, VK: vkLShift},
+		{Tick: 1230, Kind: KeyDown, VK: vkOEMMinusVK},
+		{Tick: 1270, Kind: KeyUp, VK: vkOEMMinusVK},
+		{Tick: 1290, Kind: KeyUp, VK: vkLShift},
+		{Tick: 1300, Kind: KeyUp, VK: vkLMenu},
+	}
+	trimmed := TrimTrailingHotkey(raw, hk)
+	if len(trimmed) != 6 {
+		t.Fatalf("expected 6 remaining events, got %d: %+v", len(trimmed), trimmed)
+	}
+	// If stopped with a different custom hotkey (Ctrl+F10), unrelated trailing '0' must remain.
+	raw2 := []RawEvent{
+		{Tick: 100, Kind: KeyDown, VK: '0'},
+		{Tick: 140, Kind: KeyUp, VK: '0'},
+	}
+	if got := TrimTrailingHotkey(raw2, HotkeyBinding{Mods: 0x0002, VK: 0x79}); len(got) != 2 {
+		t.Fatalf("unrelated key was stripped: %+v", got)
+	}
+}
+
+func TestNameToVKChordFallback(t *testing.T) {
+	if vk, ok := NameToVK("Ctrl+Shift+S"); !ok || vk != 'S' {
+		t.Fatalf("Ctrl+Shift+S got vk=%d ok=%v, want 'S'", vk, ok)
+	}
+	if vk, ok := NameToVK("Escape"); !ok || vk != vkEscape {
+		t.Fatalf("Escape got vk=%d ok=%v, want %d", vk, ok, vkEscape)
+	}
+	if vk, ok := NameToVK("ArrowUp"); !ok || vk != vkUp {
+		t.Fatalf("ArrowUp got vk=%d ok=%v, want %d", vk, ok, vkUp)
+	}
+}
+
+func TestMacroDurationIncludesWaitHold(t *testing.T) {
+	m := Macro{
+		Speed: 1.0,
+		Steps: []Step{
+			{Type: StepWait, DelayMs: 500, HoldMs: 250},
+		},
+	}
+	if got := m.DurationMs(); got != 750 {
+		t.Fatalf("DurationMs = %d, want 750", got)
 	}
 }
 

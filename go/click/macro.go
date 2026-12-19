@@ -34,22 +34,16 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
-// Event is one step of a macro. Offset is the time since the first event.
-type Event struct {
-	Offset time.Duration
-	Kind   Kind
-	X, Y   int32
-	Wheel  int32
-}
-
-// RawEvent is a hook sample. Tick is the millisecond timestamp from the hook.
-// VK is the virtual-key code for KeyDown and KeyUp samples.
+// RawEvent is a recorded mouse or keyboard sample. Tick is the millisecond
+// timestamp since recording started. VK is the virtual-key code for KeyDown
+// and KeyUp samples, and Rune is the optional layout/CapsLock-resolved character.
 type RawEvent struct {
 	Tick  uint32
 	Kind  Kind
 	X, Y  int32
 	Wheel int32
 	VK    uint16
+	Rune  rune
 }
 
 // parseDelay reads a countdown. A bare number is seconds. Otherwise the text
@@ -127,32 +121,6 @@ func secondsDelay(s string) (time.Duration, error) {
 // overRecordLimit reports whether a recording has hit the time or event cap.
 func overRecordLimit(elapsed time.Duration, events int) bool {
 	return elapsed >= maxRecordDuration || events >= maxRecordEvents
-}
-
-// Build keeps clicks and the wheel. The path the pointer took is discarded.
-// Offset is the time since recording started, which is how long it took to
-// reach that click. Playback draws a straight line across the gap.
-func Build(raw []RawEvent) []Event {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make([]Event, 0, len(raw))
-	for _, ev := range raw {
-		if ev.Kind == Move || ev.Kind == KeyDown || ev.Kind == KeyUp {
-			continue
-		}
-		out = append(out, Event{
-			Offset: time.Duration(ev.Tick) * time.Millisecond,
-			Kind:   ev.Kind,
-			X:      ev.X,
-			Y:      ev.Y,
-			Wheel:  ev.Wheel,
-		})
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 // lerpCoord is the point `elapsed` of the way from `from` to `to` over `span`.

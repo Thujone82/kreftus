@@ -76,6 +76,7 @@ func TestPlaybackClickReachesWindow(t *testing.T) {
 		hitCallback = syscall.NewCallback(hitWndProc)
 	}
 	inst, _, _ := procGetModuleHandleW.Call(0)
+	const colorBtnFace = 16
 	wc := wndClassEx{
 		cbSize:        uint32(unsafe.Sizeof(wndClassEx{})),
 		lpfnWndProc:   hitCallback,
@@ -89,7 +90,10 @@ func TestPlaybackClickReachesWindow(t *testing.T) {
 		t.Fatal("register hit window")
 	}
 
-	const x, y, w, h int32 = 180, 160, 360, 260
+	const (
+		wsVisible = 0x10000000
+		x, y, w, h int32 = 180, 160, 360, 260
+	)
 	hwnd, _, _ := procCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(hitClass)),
@@ -118,11 +122,9 @@ func TestPlaybackClickReachesWindow(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = playEvents([]Event{
-			{Offset: 0, Kind: Move, X: cx, Y: cy},
-			{Offset: 40 * time.Millisecond, Kind: LeftDown, X: cx, Y: cy},
-			{Offset: 50 * time.Millisecond, Kind: LeftUp, X: cx, Y: cy},
-		}, nil)
+		_, _ = playSteps([]Step{
+			{Type: StepClick, Button: ButtonLeft, X: cx, Y: cy, HoldMs: 40, Glide: true},
+		}, 1.0, nil, nil)
 	}()
 
 	deadline := time.Now().Add(2 * time.Second)

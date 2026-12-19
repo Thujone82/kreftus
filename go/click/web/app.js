@@ -22,6 +22,19 @@
   let undoStack = [];
   let redoStack = [];
   let lastUndoMacroId = "";
+  let settingsDirty = false;
+  let settingsLoadedOnce = false;
+  let draftHotkeys = {};
+  let activeKeyCaptureCleanup = null;
+  let pickSeq = 0;
+  const pendingPicks = new Map();
+  const colorSchemeMQL = window.matchMedia("(prefers-color-scheme: dark)");
+
+  const DEFAULT_HOTKEYS = {
+    hotkeyRecord: { mods: 0x0001 | 0x0004, vk: 0xbd, text: "Alt+Shift+_" },
+    hotkeyPlay: { mods: 0x0001 | 0x0004, vk: 0x39, text: "Alt+Shift+(" },
+    hotkeyAbort: { mods: 0x0001 | 0x0004, vk: 0x30, text: "Alt+Shift+)" }
+  };
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => Array.from(document.querySelectorAll(sel));
@@ -40,6 +53,47 @@
 
   window.__onClickToast = showToast;
 
+  window.__onPickPointResult = function (reqId, res) {
+    const resolve = pendingPicks.get(reqId);
+    if (resolve) {
+      pendingPicks.delete(reqId);
+      resolve(res || { ok: false });
+    }
+  };
+
+  function pickPointAsync() {
+    return new Promise((resolve) => {
+      const reqId = "pick-" + (++pickSeq);
+      pendingPicks.set(reqId, resolve);
+      if (typeof window.apiStartPickPoint !== "function") {
+        pendingPicks.delete(reqId);
+        resolve({ ok: false });
+        return;
+      }
+      Promise.resolve(window.apiStartPickPoint(reqId)).catch(() => {
+        if (pendingPicks.has(reqId)) {
+          pendingPicks.delete(reqId);
+          resolve({ ok: false });
+        }
+      });
+    });
+  }
+
+  window.__onClickStatus = function (st) {
+    if (!st) return;
+    appState.state = st.state;
+    appState.statusText = st.statusText;
+    appState.note = st.note;
+    appState.playingStepIdx = st.playingStepIdx;
+    appState.recEvents = st.recEvents;
+    appState.recElapsedMs = st.recElapsedMs;
+    appState.countdownRemMs = st.countdownRemMs;
+    renderTopBar();
+    $$("#stepList .step-row").forEach((row, i) => {
+      row.classList.toggle("playing", i === appState.playingStepIdx);
+    });
+  };
+
   window.__onClickState = function (snap) {
     if (!snap) return;
     const prevMacroId = appState.activeMacroId;
@@ -50,18 +104,91 @@
       redoStack = [];
       lastUndoMacroId = appState.activeMacroId;
     }
+    const macroScroll = $("#macroList") ? $("#macroList").scrollTop : 0;
+    const stepScroll = $("#stepList") ? $("#stepList").scrollTop : 0;
+    const schedScroll = $("#scheduleList") ? $("#scheduleList").scrollTop : 0;
+    const histScroll = $("#historyList") ? $("#historyList").scrollTop : 0;
+
     applyTheme(appState.settings.theme);
+    renderHotkeyLabels();
     renderTopBar();
     renderMacroPanel();
     renderEditorPane();
     renderSchedulerTab();
     renderActivityTab();
-    renderSettingsTab();
+    if (!settingsDirty || !settingsLoadedOnce) {
+      renderSettingsTab();
+      settingsLoadedOnce = true;
+    }
+
+    if ($("#macroList")) $("#macroList").scrollTop = macroScroll;
+    if ($("#stepList")) $("#stepList").scrollTop = stepScroll;
+    if ($("#scheduleList")) $("#scheduleList").scrollTop = schedScroll;
+    if ($("#historyList")) $("#historyList").scrollTop = histScroll;
   };
 
+  function updateSystemThemeOptionLabel() {
+    const opt = $("#setTheme option[value='system']");
+    if (!opt) return;
+    opt.textContent = colorSchemeMQL.matches
+      ? "System (Currently dark)"
+      : "System (Currently light)";
+  }
+
   function applyTheme(theme) {
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    updateSystemThemeOptionLabel();
+    if (theme === "system") {
+      if (meta) meta.setAttribute("content", "light dark");
+      const effective = colorSchemeMQL.matches ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", effective);
+      return;
+    }
     const t = theme === "light" ? "light" : "dark";
+    if (meta) meta.setAttribute("content", t);
     document.documentElement.setAttribute("data-theme", t);
+  }
+
+  function renderHotkeyLabels() {
+    const s = appState.settings || {};
+    const recTxt = (s.hotkeyRecord && s.hotkeyRecord.text) || DEFAULT_HOTKEYS.hotkeyRecord.text;
+    const playTxt = (s.hotkeyPlay && s.hotkeyPlay.text) || DEFAULT_HOTKEYS.hotkeyPlay.text;
+    const abortTxt = (s.hotkeyAbort && s.hotkeyAbort.text) || DEFAULT_HOTKEYS.hotkeyAbort.text;
+    const footer = $("#footerHotkeys");
+    if (footer) {
+      footer.textContent = `${recTxt} record · ${playTxt} play · ${abortTxt} stop`;
+    }
+    if ($("#btnRecord")) $("#btnRecord").title = `Start or stop macro recording (${recTxt})`;
+    if ($("#btnPlay")) $("#btnPlay").title = `Play selected macro after countdown (${playTxt})`;
+    if ($("#btnAbort")) $("#btnAbort").title = `Cancel countdown or stop playback (${abortTxt})`;
+  }
+
+  function cancelActiveKeyCapture() {
+    if (typeof activeKeyCaptureCleanup === "function") {
+      const fn = activeKeyCaptureCleanup;
+      activeKeyCaptureCleanup = null;
+      fn();
+    }
+  }
+
+  function confirmAction({ title, message, confirmLabel }) {
+    const dlg = $("#confirmDialog");
+    if (!dlg || typeof dlg.showModal !== "function") {
+      return Promise.resolve(true);
+    }
+    $("#confirmTitle").textContent = title || "Confirm Action";
+    $("#confirmMessage").textContent = message || "";
+    $("#btnConfirmOk").textContent = confirmLabel || "Confirm";
+    return new Promise((resolve) => {
+      const onClose = () => {
+        dlg.removeEventListener("close", onClose);
+        const val = dlg.returnValue;
+        dlg.returnValue = "";
+        resolve(val === "confirm");
+      };
+      dlg.addEventListener("close", onClose);
+      dlg.showModal();
+    });
   }
 
   function currentMacro() {
@@ -114,7 +241,7 @@
     for (let i = 0; i < count; i++) {
       const s = steps[i];
       totalMs += effectiveStepDelayMs(s, i);
-      if (s.holdMs > 0 && s.type !== "wait") totalMs += s.holdMs;
+      if (s.holdMs > 0) totalMs += s.holdMs;
     }
     const spd = m.speed && m.speed > 0 ? m.speed : 1.0;
     const secs = (totalMs / spd / 1000).toFixed(1);
@@ -175,7 +302,7 @@
       for (let i = 0; i < stepsCount; i++) {
         const s = m.steps[i];
         totalMs += effectiveStepDelayMs(s, i);
-        if (s.holdMs > 0 && s.type !== "wait") totalMs += s.holdMs;
+        if (s.holdMs > 0) totalMs += s.holdMs;
       }
       const durStr = formatDurationShort(totalMs / (m.speed || 1));
 
@@ -206,6 +333,12 @@
             await window.apiDuplicateMacro(m.id);
             showToast("info", "Duplicated macro");
           } else if (act === "del") {
+            const refCount = (appState.schedules || []).filter((sc) => sc.macroId === m.id).length;
+            const msg = refCount > 0
+              ? `Delete "${m.name}"? ${refCount} schedule${refCount === 1 ? "" : "s"} referencing it will be disabled.`
+              : `Delete "${m.name}"? This cannot be undone.`;
+            const ok = await confirmAction({ title: "Delete Macro", message: msg, confirmLabel: "Delete" });
+            if (!ok) return;
             const snap = await window.apiDeleteMacro(m.id);
             window.__onClickState(snap);
             showToast("info", "Deleted " + m.name);
@@ -236,6 +369,10 @@
     const nameInput = $("#inpMacroName");
     if (document.activeElement !== nameInput) {
       nameInput.value = m.name;
+    }
+    const notesInput = $("#inpMacroNotes");
+    if (notesInput && document.activeElement !== notesInput) {
+      notesInput.value = m.notes || "";
     }
 
     const dupCount = (appState.macros || []).filter(
@@ -351,6 +488,8 @@
   }
 
   function buildStepControlsHTML(st, idx) {
+    const glideOn = st.glide !== false;
+    const glideBtn = `<button type="button" class="glide-toggle ${glideOn ? "active" : ""}" data-glide="1" title="Toggle smooth cursor glide vs instant jump">${glideOn ? "Glide" : "Instant"}</button>`;
     if (st.type === "click" || st.type === "double_click") {
       const btn = st.button || "left";
       return `
@@ -362,6 +501,7 @@
         <label class="coord-chip"><span>X</span><input type="number" data-field="x" value="${st.x || 0}" /></label>
         <label class="coord-chip"><span>Y</span><input type="number" data-field="y" value="${st.y || 0}" /></label>
         <button type="button" class="icon-btn" data-pick="xy" title="Pick coordinate on screen">🎯 Pick</button>
+        ${glideBtn}
       `;
     }
     if (st.type === "drag") {
@@ -374,9 +514,12 @@
         </div>
         <label class="coord-chip"><span>X1</span><input type="number" data-field="x" value="${st.x || 0}" /></label>
         <label class="coord-chip"><span>Y1</span><input type="number" data-field="y" value="${st.y || 0}" /></label>
+        <button type="button" class="icon-btn" data-pick="xy" title="Pick start coordinate on screen">🎯 Start</button>
         <span>→</span>
         <label class="coord-chip"><span>X2</span><input type="number" data-field="x2" value="${st.x2 || 0}" /></label>
         <label class="coord-chip"><span>Y2</span><input type="number" data-field="y2" value="${st.y2 || 0}" /></label>
+        <button type="button" class="icon-btn" data-pick="xy2" title="Pick end coordinate on screen">🎯 End</button>
+        ${glideBtn}
       `;
     }
     if (st.type === "wheel") {
@@ -388,6 +531,8 @@
         </label>
         <label class="coord-chip"><span>X</span><input type="number" data-field="x" value="${st.x || 0}" /></label>
         <label class="coord-chip"><span>Y</span><input type="number" data-field="y" value="${st.y || 0}" /></label>
+        <button type="button" class="icon-btn" data-pick="xy" title="Pick scroll coordinate on screen">🎯 Pick</button>
+        ${glideBtn}
       `;
     }
     if (st.type === "key") {
@@ -423,34 +568,70 @@
       });
     });
 
-    // Screen coordinate picker
-    const pickBtn = row.querySelector("[data-pick]");
-    if (pickBtn) {
+    // Glide vs Instant toggle
+    const glideBtn = row.querySelector("[data-glide]");
+    if (glideBtn) {
+      glideBtn.addEventListener("click", () => {
+        pushUndoSnapshot(m);
+        st.glide = st.glide === false;
+        scheduleSaveMacro(m);
+        renderEditorPane();
+      });
+    }
+
+    // Screen coordinate picker(s)
+    row.querySelectorAll("[data-pick]").forEach((pickBtn) => {
       pickBtn.addEventListener("click", async () => {
+        const target = pickBtn.getAttribute("data-pick");
         showToast("info", "Click anywhere on screen to capture coordinates (Esc to cancel)…");
-        const res = await window.apiPickPoint();
+        const res = await pickPointAsync();
         if (res && res.ok) {
           pushUndoSnapshot(m);
-          st.x = res.x;
-          st.y = res.y;
+          if (target === "xy2") {
+            st.x2 = res.x;
+            st.y2 = res.y;
+          } else {
+            st.x = res.x;
+            st.y = res.y;
+          }
           scheduleSaveMacro(m);
           renderEditorPane();
         }
       });
-    }
+    });
 
-    // Key chord capture button
+    // Key chord capture button (single active listener, cancels cleanly on blur/click-away/Esc)
     const keyBtn = row.querySelector("[data-keycap]");
     if (keyBtn) {
-      keyBtn.addEventListener("click", () => {
+      keyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        cancelActiveKeyCapture();
+        const prevLabel = st.keyName || "Press key…";
         keyBtn.classList.add("capturing");
         keyBtn.textContent = "Press key chord…";
+        const cleanup = () => {
+          window.removeEventListener("keydown", onKeyDown, true);
+          window.removeEventListener("pointerdown", onOutside, true);
+          keyBtn.removeEventListener("blur", onCancel);
+          keyBtn.classList.remove("capturing");
+          keyBtn.textContent = prevLabel;
+        };
+        const onCancel = () => {
+          cancelActiveKeyCapture();
+        };
+        const onOutside = (ev) => {
+          if (ev.target !== keyBtn) cancelActiveKeyCapture();
+        };
         const onKeyDown = (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
           if (["Control", "Shift", "Alt", "Meta"].includes(ev.key)) return;
-          window.removeEventListener("keydown", onKeyDown, true);
-          keyBtn.classList.remove("capturing");
+          if (ev.key === "Escape" && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
+            cancelActiveKeyCapture();
+            return;
+          }
+          activeKeyCaptureCleanup = null;
+          cleanup();
 
           pushUndoSnapshot(m);
           let mods = 0;
@@ -474,12 +655,15 @@
           const kName = normalizeBrowserKeyName(ev.key, ev.code);
           parts.push(kName);
           st.mods = mods;
-          st.key = ev.keyCode || 0;
+          st.key = browserEventToWinVK(ev);
           st.keyName = parts.join("+");
           scheduleSaveMacro(m);
           renderEditorPane();
         };
+        activeKeyCaptureCleanup = cleanup;
         window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("pointerdown", onOutside, true);
+        keyBtn.addEventListener("blur", onCancel);
       });
     }
 
@@ -567,6 +751,34 @@
     if (key === "ArrowRight") return "Right";
     if (key.length === 1) return key.toUpperCase();
     return key;
+  }
+
+  function browserEventToWinVK(ev) {
+    const c = ev.code || "";
+    if (/^Key[A-Z]$/.test(c)) return c.charCodeAt(3);
+    if (/^Digit[0-9]$/.test(c)) return c.charCodeAt(5);
+    const fMatch = /^F(\d{1,2})$/.exec(c);
+    if (fMatch) {
+      const n = parseInt(fMatch[1], 10);
+      if (n >= 1 && n <= 24) return 0x6f + n;
+    }
+    const npMatch = /^Numpad([0-9])$/.exec(c);
+    if (npMatch) return 0x60 + parseInt(npMatch[1], 10);
+    const map = {
+      Backspace: 0x08, Tab: 0x09, Enter: 0x0d, NumpadEnter: 0x0d,
+      Pause: 0x13, CapsLock: 0x14, Escape: 0x1b, Space: 0x20,
+      PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+      ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+      PrintScreen: 0x2c, Insert: 0x2d, Delete: 0x2e,
+      NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d,
+      NumpadDecimal: 0x6e, NumpadDivide: 0x6f,
+      NumLock: 0x90, ScrollLock: 0x91,
+      Semicolon: 0xba, Equal: 0xbb, Comma: 0xbc, Minus: 0xbd,
+      Period: 0xbe, Slash: 0xbf, Backquote: 0xc0,
+      BracketLeft: 0xdb, Backslash: 0xdc, BracketRight: 0xdd, Quote: 0xde
+    };
+    if (map[c]) return map[c];
+    return ev.keyCode || 0;
   }
 
   // --- Scheduler Tab ---
@@ -857,6 +1069,23 @@
     $("#setKeepAwake").checked = !!s.keepAwake;
     $("#setStartWithWin").checked = !!s.startWithWindows;
     $("#lblStorageDir").textContent = appState.storageDir || "";
+    updateSystemThemeOptionLabel();
+
+    draftHotkeys = {
+      hotkeyRecord: Object.assign({}, s.hotkeyRecord || DEFAULT_HOTKEYS.hotkeyRecord),
+      hotkeyPlay: Object.assign({}, s.hotkeyPlay || DEFAULT_HOTKEYS.hotkeyPlay),
+      hotkeyAbort: Object.assign({}, s.hotkeyAbort || DEFAULT_HOTKEYS.hotkeyAbort)
+    };
+    renderDraftHotkeyButtons();
+  }
+
+  function renderDraftHotkeyButtons() {
+    const r = $("#hkRecord");
+    const p = $("#hkPlay");
+    const a = $("#hkAbort");
+    if (r && draftHotkeys.hotkeyRecord) r.textContent = draftHotkeys.hotkeyRecord.text || "";
+    if (p && draftHotkeys.hotkeyPlay) p.textContent = draftHotkeys.hotkeyPlay.text || "";
+    if (a && draftHotkeys.hotkeyAbort) a.textContent = draftHotkeys.hotkeyAbort.text || "";
   }
 
   // --- Navigation & Event Wiring ---
@@ -906,6 +1135,14 @@
       }
       pushUndoSnapshot(m);
       m.name = val;
+      scheduleSaveMacro(m);
+    });
+
+    $("#inpMacroNotes").addEventListener("change", () => {
+      const m = currentMacro();
+      if (!m) return;
+      pushUndoSnapshot(m);
+      m.notes = $("#inpMacroNotes").value.trim();
       scheduleSaveMacro(m);
     });
 
@@ -975,7 +1212,22 @@
       }
     });
 
-    // Export / Import JSON Modal
+    // Export / Import JSON Modal (native <dialog>)
+    const jsonModal = $("#jsonModal");
+    if (jsonModal && !("closedBy" in HTMLDialogElement.prototype)) {
+      const outside = (e) => {
+        const r = jsonModal.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      jsonModal.addEventListener("pointerdown", (e) => {
+        pressedOutside = outside(e);
+      });
+      jsonModal.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e)) jsonModal.close();
+      });
+    }
+
     $("#btnExportMacro").addEventListener("click", async () => {
       const m = currentMacro();
       if (!m) return;
@@ -985,7 +1237,7 @@
       $("#txtModalJSON").readOnly = true;
       $("#btnModalCopy").classList.remove("hidden");
       $("#btnModalImportConfirm").classList.add("hidden");
-      $("#jsonModal").classList.remove("hidden");
+      jsonModal.showModal();
     });
 
     $("#btnImportMacro").addEventListener("click", () => {
@@ -994,10 +1246,10 @@
       $("#txtModalJSON").readOnly = false;
       $("#btnModalCopy").classList.add("hidden");
       $("#btnModalImportConfirm").classList.remove("hidden");
-      $("#jsonModal").classList.remove("hidden");
+      jsonModal.showModal();
     });
 
-    $("#btnCloseModal").addEventListener("click", () => $("#jsonModal").classList.add("hidden"));
+    $("#btnCloseModal").addEventListener("click", () => jsonModal.close());
     $("#btnModalCopy").addEventListener("click", () => {
       navigator.clipboard.writeText($("#txtModalJSON").value);
       showToast("success", "Copied JSON to clipboard");
@@ -1005,7 +1257,7 @@
     $("#btnModalImportConfirm").addEventListener("click", async () => {
       try {
         await window.apiImportMacroJSON($("#txtModalJSON").value);
-        $("#jsonModal").classList.add("hidden");
+        jsonModal.close();
         showToast("success", "Imported macro");
       } catch (e) {
         showToast("error", String(e));
@@ -1076,6 +1328,14 @@
 
     $("#btnDeleteSched").addEventListener("click", async () => {
       if (!activeScheduleEditId) return;
+      const sc = (appState.schedules || []).find((x) => x.id === activeScheduleEditId);
+      const label = sc ? (sc.name || sc.macroName) : "this schedule";
+      const ok = await confirmAction({
+        title: "Delete Schedule",
+        message: `Delete schedule "${label}"? This cannot be undone.`,
+        confirmLabel: "Delete"
+      });
+      if (!ok) return;
       const snap = await window.apiDeleteSchedule(activeScheduleEditId);
       activeScheduleEditId = "";
       window.__onClickState(snap);
@@ -1084,8 +1344,89 @@
     });
 
     $("#btnClearHistory").addEventListener("click", async () => {
+      if (!(appState.history || []).length) return;
+      const ok = await confirmAction({
+        title: "Clear Activity Log",
+        message: "Clear all execution history entries? This cannot be undone.",
+        confirmLabel: "Clear Log"
+      });
+      if (!ok) return;
       const snap = await window.apiClearHistory();
       window.__onClickState(snap);
+      showToast("info", "Activity log cleared");
+    });
+
+    // Track unsaved edits in Settings tab so background state pushes don't clobber them
+    const settingsTab = $("#tab-settings");
+    if (settingsTab) {
+      settingsTab.addEventListener("input", () => { settingsDirty = true; });
+      settingsTab.addEventListener("change", () => { settingsDirty = true; });
+    }
+
+    // Settings Hotkey Capture buttons
+    $$("[data-hotkey]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        cancelActiveKeyCapture();
+        const field = btn.getAttribute("data-hotkey");
+        const prevText = (draftHotkeys[field] && draftHotkeys[field].text) || btn.textContent;
+        btn.classList.add("capturing");
+        btn.textContent = "Press modifier + key…";
+        const cleanup = () => {
+          window.removeEventListener("keydown", onKeyDown, true);
+          window.removeEventListener("pointerdown", onOutside, true);
+          btn.removeEventListener("blur", onCancel);
+          btn.classList.remove("capturing");
+          btn.textContent = (draftHotkeys[field] && draftHotkeys[field].text) || prevText;
+        };
+        const onCancel = () => cancelActiveKeyCapture();
+        const onOutside = (ev) => {
+          if (ev.target !== btn) cancelActiveKeyCapture();
+        };
+        const onKeyDown = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (["Control", "Shift", "Alt", "Meta"].includes(ev.key)) return;
+          if (ev.key === "Escape" && !ev.ctrlKey && !ev.altKey && !ev.shiftKey && !ev.metaKey) {
+            cancelActiveKeyCapture();
+            return;
+          }
+          // Win32 RegisterHotKey constants: MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8
+          let mods = 0;
+          const parts = [];
+          if (ev.ctrlKey) { mods |= 2; parts.push("Ctrl"); }
+          if (ev.altKey) { mods |= 1; parts.push("Alt"); }
+          if (ev.shiftKey) { mods |= 4; parts.push("Shift"); }
+          if (ev.metaKey) { mods |= 8; parts.push("Win"); }
+          if (mods === 0) {
+            showToast("warn", "Include at least one modifier key (Ctrl, Alt, Shift, or Win).");
+            return;
+          }
+          const vk = browserEventToWinVK(ev);
+          if (!vk) return;
+          parts.push(normalizeBrowserKeyName(ev.key, ev.code));
+          draftHotkeys[field] = { mods: mods, vk: vk, text: parts.join("+") };
+          settingsDirty = true;
+          activeKeyCaptureCleanup = null;
+          cleanup();
+          renderDraftHotkeyButtons();
+        };
+        activeKeyCaptureCleanup = cleanup;
+        window.addEventListener("keydown", onKeyDown, true);
+        window.addEventListener("pointerdown", onOutside, true);
+        btn.addEventListener("blur", onCancel);
+      });
+    });
+
+    $("#btnResetHotkeys").addEventListener("click", () => {
+      cancelActiveKeyCapture();
+      draftHotkeys = {
+        hotkeyRecord: Object.assign({}, DEFAULT_HOTKEYS.hotkeyRecord),
+        hotkeyPlay: Object.assign({}, DEFAULT_HOTKEYS.hotkeyPlay),
+        hotkeyAbort: Object.assign({}, DEFAULT_HOTKEYS.hotkeyAbort)
+      };
+      settingsDirty = true;
+      renderDraftHotkeyButtons();
     });
 
     $("#btnSaveSettings").addEventListener("click", async () => {
@@ -1095,17 +1436,28 @@
           recordKeyboard: $("#setRecordKeyboard").checked,
           mergeTyping: $("#setMergeTyping").checked,
           hideWhilePlaying: $("#setHideWhilePlaying").checked,
-          scheduleWarnSecs: parseInt($("#setWarnSecs").value, 10) || 0,
+          scheduleWarnSecs: Math.max(0, Math.min(60, parseInt($("#setWarnSecs").value, 10) || 0)),
           theme: $("#setTheme").value,
           keepAwake: $("#setKeepAwake").checked,
           startWithWindows: $("#setStartWithWin").checked,
-          defaultCountdown: $("#inpCountdown").value || "5s"
+          defaultCountdown: $("#inpCountdown").value || "5s",
+          hotkeyRecord: draftHotkeys.hotkeyRecord || DEFAULT_HOTKEYS.hotkeyRecord,
+          hotkeyPlay: draftHotkeys.hotkeyPlay || DEFAULT_HOTKEYS.hotkeyPlay,
+          hotkeyAbort: draftHotkeys.hotkeyAbort || DEFAULT_HOTKEYS.hotkeyAbort
         });
         const snap = await window.apiSaveSettings(cfg);
+        settingsDirty = false;
         window.__onClickState(snap);
         showToast("success", "Settings saved");
       } catch (err) {
         showToast("error", String(err));
+      }
+    });
+
+    colorSchemeMQL.addEventListener("change", () => {
+      updateSystemThemeOptionLabel();
+      if ((appState.settings && appState.settings.theme) === "system") {
+        applyTheme("system");
       }
     });
   }
@@ -1229,25 +1581,28 @@
   function parseDurationToMs(s, fallbackMs) {
     s = String(s || "").trim().toLowerCase();
     if (!s) return fallbackMs;
-    if (/^\d+$/.test(s)) return parseInt(s, 10) * 1000;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return Math.round(parseFloat(s) * 1000);
     let totalSec = 0;
-    const re = /(\d+)\s*([hms])/g;
+    const re = /(\d+(?:\.\d+)?)\s*([hms])/g;
     let match;
     let saw = false;
     while ((match = re.exec(s)) !== null) {
       saw = true;
-      const n = parseInt(match[1], 10);
+      const n = parseFloat(match[1]);
       const u = match[2];
       if (u === "h") totalSec += n * 3600;
       else if (u === "m") totalSec += n * 60;
       else totalSec += n;
     }
-    return saw ? totalSec * 1000 : fallbackMs;
+    return saw ? Math.round(totalSec * 1000) : fallbackMs;
   }
 
   function formatDurationShort(ms) {
-    const sec = Math.max(0, Math.round((ms || 0) / 1000));
-    if (sec < 60) return ((ms || 0) / 1000).toFixed(1) + "s";
+    const rawSec = Math.max(0, (ms || 0) / 1000);
+    if (rawSec < 60) {
+      return Number.isInteger(rawSec) ? `${rawSec}s` : `${rawSec.toFixed(1).replace(/\.0$/, "")}s`;
+    }
+    const sec = Math.round(rawSec);
     const h = Math.floor(sec / 3600);
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;

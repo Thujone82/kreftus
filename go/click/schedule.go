@@ -281,6 +281,12 @@ func adjustForWindowAndDays(t time.Time, s Schedule, step time.Duration) time.Ti
 					t = timeOnDay(t.AddDate(0, 0, 1), s.WindowStart.Hour, s.WindowStart.Minute, 0)
 					continue
 				}
+			} else {
+				// Overnight window (e.g. 22:00-06:00): valid when curMin >= wStart || curMin <= wEnd.
+				if curMin > wEnd && curMin < wStart {
+					t = timeOnDay(t, s.WindowStart.Hour, s.WindowStart.Minute, 0)
+					continue
+				}
 			}
 		}
 		return t

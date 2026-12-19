@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>Click</title>
   <style>
 /*__INLINE_CSS__*/
@@ -130,6 +131,7 @@
                   <input id="inpMacroName" class="macro-title-input" type="text" maxlength="80" title="Click to rename macro" />
                   <span id="dupNameWarn" class="badge badge-warn hidden" title="Another macro has this same name">Duplicate name</span>
                 </div>
+                <input id="inpMacroNotes" class="macro-notes-input" type="text" maxlength="200" placeholder="Add notes about this macro…" />
                 <div id="editorSubtitle" class="editor-subtitle">0 steps · 0.0 s · Saved ✓</div>
               </div>
 
@@ -396,6 +398,7 @@
               <div class="form-field">
                 <label for="setTheme">Appearance Theme</label>
                 <select id="setTheme">
+                  <option value="system">System</option>
                   <option value="dark">Dark (Fluent Mica)</option>
                   <option value="light">Light</option>
                 </select>
@@ -415,6 +418,27 @@
             </div>
           </div>
 
+          <div class="settings-card">
+            <div class="settings-card-header">
+              <h3>Global Hotkeys</h3>
+              <button type="button" id="btnResetHotkeys" class="btn btn-secondary btn-sm">Reset Defaults</button>
+            </div>
+            <div class="hotkey-grid">
+              <div class="hotkey-row">
+                <span class="hotkey-label">Start / Stop Recording</span>
+                <button type="button" id="hkRecord" class="key-capture-btn" data-hotkey="hotkeyRecord" title="Click then press a modifier + key combination">Alt+Shift+_</button>
+              </div>
+              <div class="hotkey-row">
+                <span class="hotkey-label">Play Selected Macro</span>
+                <button type="button" id="hkPlay" class="key-capture-btn" data-hotkey="hotkeyPlay" title="Click then press a modifier + key combination">Alt+Shift+(</button>
+              </div>
+              <div class="hotkey-row">
+                <span class="hotkey-label">Abort Countdown / Playback</span>
+                <button type="button" id="hkAbort" class="key-capture-btn" data-hotkey="hotkeyAbort" title="Click then press a modifier + key combination">Alt+Shift+)</button>
+              </div>
+            </div>
+          </div>
+
           <div class="settings-actions">
             <button id="btnSaveSettings" class="btn btn-primary">Save Settings</button>
           </div>
@@ -430,19 +454,27 @@
   </div>
 
   <!-- Modal for JSON Import / Export -->
-  <div id="jsonModal" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3 id="jsonModalTitle">Macro JSON</h3>
-        <button id="btnCloseModal" class="icon-btn">✕</button>
-      </div>
-      <textarea id="txtModalJSON" rows="12" spellcheck="false"></textarea>
-      <div class="modal-footer">
-        <button id="btnModalCopy" class="btn btn-secondary btn-sm">Copy to Clipboard</button>
-        <button id="btnModalImportConfirm" class="btn btn-primary btn-sm hidden">Import Macro</button>
-      </div>
+  <dialog id="jsonModal" class="modal-dialog" aria-labelledby="jsonModalTitle" closedby="any">
+    <div class="modal-header">
+      <h1 id="jsonModalTitle" class="modal-title">Macro JSON</h1>
+      <button type="button" id="btnCloseModal" class="icon-btn" aria-label="Close">✕</button>
     </div>
-  </div>
+    <textarea id="txtModalJSON" rows="12" spellcheck="false"></textarea>
+    <div class="modal-footer">
+      <button type="button" id="btnModalCopy" class="btn btn-secondary btn-sm">Copy to Clipboard</button>
+      <button type="button" id="btnModalImportConfirm" class="btn btn-primary btn-sm hidden">Import Macro</button>
+    </div>
+  </dialog>
+
+  <!-- Confirmation Dialog -->
+  <dialog id="confirmDialog" class="modal-dialog modal-dialog-sm" aria-labelledby="confirmTitle">
+    <h1 id="confirmTitle" class="modal-title">Confirm Action</h1>
+    <p id="confirmMessage" class="confirm-message"></p>
+    <form method="dialog" class="modal-footer">
+      <button value="cancel" class="btn btn-secondary btn-sm" autofocus>Cancel</button>
+      <button id="btnConfirmOk" value="confirm" class="btn btn-danger btn-sm">Delete</button>
+    </form>
+  </dialog>
 
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
