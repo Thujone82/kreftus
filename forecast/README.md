@@ -20,7 +20,8 @@ A Progressive Web App (PWA) providing detailed weather information using the Nat
 - **Responsive Design**: Works on all screen sizes and aspect ratios
 - **Location Input**: Zip code, "City, State", or use the pin button for automatic current location
 - **Color-Coded Metrics**: Temperature, wind, precipitation, humidity, dew point, pressure, wildfire (acres, cost, labels, behavior)
-- **Weather Calculations**: Wind chill, NWS heat index (default warm “feels like”), optional **estimated WBGT** when you enable the Feels-Like → WBGT toggle (not instrument-grade: Stull wet-bulb plus a simplified globe term using clear-sky solar × a **forecast-text** cloud heuristic); sunrise/sunset, moon phase, and optional Magic Hours timing for photography
+- **Weather Calculations**: Wind chill, NWS heat index (default warm “feels like”), optional **estimated WBGT** when you enable the Feels-Like → WBGT toggle (not instrument-grade: Stull wet-bulb plus a simplified globe term using clear-sky solar × a **forecast-text** cloud heuristic); moon phase, optional Magic Hours timing for photography, **single-line `Sun:` tracker** (12-segment day/night progress meter with polar fallback and active Golden/Blue Hour color tinting when Magic Hours is enabled), and **12-hour segmented `Precipitation:` outlook** (Rain-page color bands + trailing peak percentage without `chance`; omitted at `0%`). Live Current Conditions rows (`Sun:`, `Precipitation:`, `Irradiance:`, Magic Hours) update in place every 30 seconds and on tab focus.
+- **Reflowed Alert Text**: NWS alert descriptions unwrap hard line breaks into clean flowing paragraphs.
 - **Sunrise/Sunset/Day Length**: Shown for each day in Daily and History (astronomical calculation)
 - **NOAA Tide Stations**: When a station is within 100 miles, shows station name, distance (mi/km), cardinal direction, links to Tide Prediction/Datums/Levels, and last/next tide (height in ft or m, time)
 - **Accessibility**: ARIA labels and dialog roles for screen readers; keyboard support (Escape closes Settings; mode, location, and section shortcuts as above)
@@ -123,7 +124,7 @@ A full reset clears everything and restores defaults:
 
 ## Display Modes
 
-- **Full**: Current conditions (header shows ⚠️ before "Current Conditions" when the location has active NWS alerts), optional AQI line (when enabled and key is valid) with official AQI colors and high-contrast category 5/6 badges, forecast text, optional **Radar** section when **Enable Radar** is on (same NWS ridge loop as the Location Information “Radar” link; image is not scaled above its native size; the GIF is treated as stale on the same cadence as weather data—refreshed after weather fetches, on a background timer, and when the tab becomes visible, with cache-busted requests so the loop updates while offline fallback still uses the last cached frame), hourly table, 7-day summary, alerts, location info (elevation, NWS/NOAA links, tides when available). Use **.** / **,** to jump between sections (see [Section navigation](#section-navigation)).
+- **Full**: Current conditions (header shows ⚠️ before "Current Conditions" when the location has active NWS alerts), optional AQI line (when enabled and key is valid) with official AQI colors and high-contrast category 5/6 badges, single-line `Sun:` 12-segment day/night progress tracker, 12-hour segmented `Precipitation:` outlook, forecast text, optional **Radar** section when **Enable Radar** is on (same NWS ridge loop as the Location Information “Radar” link; image is not scaled above its native size; the GIF is treated as stale on the same cadence as weather data—refreshed after weather fetches, on a background timer, and when the tab becomes visible, with cache-busted requests so the loop updates while offline fallback still uses the last cached frame), hourly table, 7-day summary, paragraph-reflowed alerts, location info (elevation, NWS/NOAA links, tides when available). Use **.** / **,** to jump between sections (see [Section navigation](#section-navigation)).
 - **Daily**: 7-day forecast with sunrise/sunset/day length per day, high/low temps, wind, precipitation chance, detailed text. **.** / **,** step through each day.
 - **Hourly**: Hourly table in 12-hour pages (up to 48 hours total) with ↑/↓ links or **.** / **,** to change pages. The **Time** column header shows the calendar day(s) for the visible rows (e.g. `Time (3rd)` or `Time (3rd-4th)`). Other columns: temp, wind, precip %, forecast.
 - **Rain**: Rain outlook with likelihood over the next ~96 hours (up to 5 days). **.** / **,** step through each day row.
@@ -144,7 +145,7 @@ These lines appear immediately before `Updated:` and are calculated from the loc
 - **Golden Hour** band: from **+6 degrees** to **-4 degrees**
 - **Blue Hour** band: from **-4 degrees** to **-8 degrees**
 
-If the current time is already inside one of those bands, the app shows **Active Until** with the local end time.
+If the current time is already inside one of those bands, the app shows **Active Until** with the local end time. When Magic Hours is enabled, the single-line **`Sun:`** tracker text also tints **gold** during active Golden Hour and **blue** during active Blue Hour (default text color otherwise). Both the `Sun:` line and Magic Hours rows update automatically every 30 seconds and when the tab regains focus.
 
 Photography science notes:
 
@@ -202,7 +203,7 @@ Updated: just now [NWS: 24 minutes ago]
 | Part | Meaning |
 |------|---------|
 | First value (`just now`, `2 minutes ago`, …) | Time since the last **full** weather fetch (`lastFetchTime`). Stale styling (> 5 min) applies here. |
-| `[NWS: …]` | Shown only when station observation drives current conditions. Time since the station’s `timestamp`. |
+| `[NWS: …]` | Shown only when station observation drives current conditions. Time since the station’s `timestamp` (applies to observation-driven fields only: temperature, conditions, wind, humidity, dew point — hourly/forecast/astronomical lines and live `Sun:` / `Precipitation:` / `Irradiance:` / Magic Hours rows stay current and refresh in-place every 30 seconds and on tab focus). |
 
 Without station data: `Updated: 2 minutes ago` (no NWS suffix).
 
@@ -245,7 +246,8 @@ The app checks for new versions (e.g. via `manifest.json` version and service wo
 
 - **Temperature**: Blue (cold), Red (hot), default (normal).
 - **Wind**: Calm / light / moderate / strong bands with distinct colors.
-- **Precipitation chance**: Red (>50%), Yellow (21–50%), default (≤20%).
+- **Precipitation (12-hour segmented outlook)**: Uses Rain-page color bands for each of the next 12 hourly cells — unfilled/default cell (`0%`), white (`1–10%`), cyan (`11–33%`), green (`34–44%`), yellow (`45–80%`), red (`81–100%`). Trailing peak percentage (no `chance` text) uses the same color scale; the row is omitted when peak is `0%`.
+- **Sun tracker**: Daytime progress bar (sunrise → sunset) uses gold filled blocks; nighttime progress bar (sunset → next sunrise) uses blue filled blocks (brighter leading block in both). Text uses the default color unless **Enable Magic Hours** is on, in which case active Golden Hour tints text gold and active Blue Hour tints text blue.
 - **Humidity / Dew point**: Ranges with cyan, yellow, red as appropriate.
 - **Pressure (History)**: Color by value for inHg (metric uses same logic on converted hPa).
 - **Wildfire**:

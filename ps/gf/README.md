@@ -20,8 +20,10 @@ The script first uses OpenStreetMap Nominatim to geocode the location, then fetc
   - Temperature trend indicators (↗️ rising, ↘️ falling, → steady) when observation data supports them.
   - Detailed daily and tomorrow forecasts.
   - Wind speed and direction.
-  - Sunrise and sunset times (calculated astronomically).
+  - **Sun tracker:** Single-line 12-segment day/night progress meter calculated astronomically (daytime: sunrise → sunset in gold; nighttime: sunset → next sunrise in blue; polar day/night fallback: sunrise / sunset dates). With `-m` / Magic Hours enabled, text tints gold during active Golden Hour and blue during active Blue Hour.
+  - **Precipitation (Current Conditions):** 12-hour segmented outlook using the same cell style and Rain-page color bands (`0%` unfilled cell, `1–10%` White, `11–33%` Cyan, `34–44%` Green, `45–80%` Yellow, `81–100%` Red) with trailing peak percentage (without the word `chance`); omitted when peak is `0%`.
   - Solar irradiance (clear-sky GHI in W/m² at current time plus peak at solar noon with time), displayed in white when available (full and terse views).
+  - Live 1-minute interactive redraws keep `Sun:`, `Precipitation:`, `Irradiance:`, and Magic Hours updated against live wall-clock time.
   - Optional Magic Hours lines (`-m` / `-Magic`) in Current Conditions immediately before `Updated:`:
     - `Golden Hour:` / `Next Golden Hour:`
     - `Blue Hour:` / `Next Blue Hour:`
@@ -41,6 +43,8 @@ The script first uses OpenStreetMap Nominatim to geocode the location, then fetc
   - **Wind (current conditions):** Wind speed and direction glyph colored by intensity — White (≤5 mph), Yellow (6–9), Red (10–14), Magenta (15+). Gust parenthetical uses the same bands from the gust mph value (independent of sustained wind color).
   - **Alert header:** When active alerts apply, the current-conditions title is prefixed with ⚠️ (and 🌡 for heat-related alerts), matching the forecast web app.
   - **Hour Labels:** Hour labels in the hourly forecast (e.g., "08:00", "09:00") are colored yellow when the majority of that hour is during daytime, otherwise displayed in white. This helps quickly identify daytime vs nighttime hours at a glance.
+  - **Precipitation (Current Conditions):** 12-hour segmented outlook using Rain-page color bands — unfilled dim cell (`0%`), White (`1–10%`), Cyan (`11–33%`), Green (`34–44%`), Yellow (`45–80%`), Red (`81–100%`); trailing peak percentage colored by the same scale (no `chance` text); omitted when peak is `0%`.
+  - **Sun tracker:** Gold filled blocks during daytime (brighter lead block) and blue filled blocks at night (brighter lead block); text uses default color unless Magic Hours (`-m`) is enabled, in which case text turns gold during active Golden Hour and blue during active Blue Hour.
   - **Rain Likelihood:** Color-coded sparklines — White (0–10%), Cyan (11–33%), Green (34–44%), Yellow (45–80%), Red (81%+).
   - **Wind Outlook:** Color-coded directional glyphs — White (≤5 mph), Yellow (6–9), Red (10–14), Magenta (15+); peak wind hours highlighted with inverted colors.
   - **Humidity:** Color-coded based on comfort levels:
@@ -169,7 +173,7 @@ Opt-in via **`.\gf.ps1 -config`** → setting **2** (`settings.useNerdFontGlyphs
 | **Moon** | 28-step weather-moon cycle (`E38D`–`E3A8`) instead of 8 emoji phases |
 | **Alerts / wildfire / precip / trends** | Warning, heat, flame, checkmark, precip drop, temp thermometer, trend arrows |
 | **Wind compass** | `weather-wind_*` direction glyphs (`E354`–`E35B`) |
-| **Line prefixes** | Magic Hours sun, Irradiance tachometer (``), Updated clock (``) |
+| **Line prefixes** | Magic Hours sun, Irradiance tachometer (``), Updated clock (``); `Sun:` endpoints use NF sun/moon glyphs (`sun.day` / `sun.night`) |
 | **Temperature units** | Compact `°F` / `°C` weather glyphs (`` / ``) in place of `°F` / `°C` text |
 | **Section titles** | Selectable wrappers (setting **2** submenu): **Pill** `…`, **Fire** `█…█`, **Lean** `█…█`, **Digital** `█…█` (filled secondary background on the title), **Bars** `=== … ===`, **Simple** `──┤…├──`, or **Standard** `*** … ***`; title body in **primary**; titles are **bold** |
 | **Location bar** | Powerline half-circle chips (`E0B6` / `E0B4`) when framing favorites |
@@ -286,7 +290,7 @@ Import a Forecast web-app backup to unlock favorites, colors, and persisted defa
 
 - `-Terse` or `-t` [switch]
   - Shows only current conditions and today's forecast (plus alerts if they exist).
-  - Combines sunrise and sunset into a single `Sunrise-Sunset: start-end` line and omits the Dew Point line for a tighter layout, while still showing irradiance when available.
+  - Uses the same compact single-line `Sun:` tracker and 12-hour `Precipitation:` meter as full mode, and omits the Dew Point line for a tighter layout, while still showing irradiance when available.
   - Provides a streamlined, focused view for quick weather checks.
 
 - `-TerseAlert` or `-ta` [switch]
@@ -344,6 +348,7 @@ Import a Forecast web-app backup to unlock favorites, colors, and persisted defa
   - Enables Golden/Blue hour timing in Current Conditions.
   - Displays the lines immediately before `Updated:`.
   - Labels are `Golden Hour` / `Blue Hour` while active, otherwise `Next Golden Hour` / `Next Blue Hour`.
+  - When enabled, the `Sun:` line text tints gold during active Golden Hour and blue during active Blue Hour.
   - With Advanced Nerd Font glyphs on, the sun prefix is yellow (Golden) / blue (Blue Hour).
 
 - `-NoInteractive` or `-x` [switch]
@@ -773,6 +778,7 @@ These messages provide clear feedback about the script's progress and help users
 
 ## Changelog
 
+- **v2.8** — Single-line `Sun:` day/night progress tracker (12-segment gold/blue meter, UTC-wrap-safe local-minutes calculation, polar fallback, active Golden/Blue Hour text tinting when `-m` is enabled); **Precipitation 2.0** 12-hour segmented outlook using Rain-page colors + trailing peak % (no `chance` text, omitted at `0%`); live wall-clock updates for `Sun:`, `Precipitation:`, `Irradiance:`, and Magic Hours on 1-minute interactive redraws; in-process `HttpClient` concurrency replacing `Start-Job` remoting (fixes `0xc00000fd` stack overflow in long-running sessions); station-scoped observation cache isolation across favorites.
 - **v2.7** — NF title styles finalized (**Bars** / **Standard** with the full Pill→Standard list); bold section titles; `-config` setting glyphs use secondary color; locked profile saves for title-style/settings (fixes clobber / “Advanced profile missing”); Advanced boot status `Loading GF Advanced...`; Tab preview keeps weather titles on the loaded favorite’s colors until settle commits.
 - **v2.6** — Advanced **Nerd Font glyphs** (config setting **2**, off by default): Cascadia Code NF weather/status icons, 28-step moon, compact °F/°C, line prefixes, selectable title wrappers (**Pill** / **Fire** / **Lean** / **Digital** / **Bars** / **Simple** / **Standard**), Powerline location chips, `-config` NF polish wired to Default Colors; enable warns if no Cascadia/Caskaydia NF family is detected.
 - **v2.5** — **`-nosmallfire` / `-nsf`:** hide wildfires ≤1 acre and fires with no reported acres from display/counts; InciWeb probes skipped for filtered fires.
@@ -800,8 +806,9 @@ These messages provide clear feedback about the script's progress and help users
 - **NIFC WFIGS (Wild Fire Info):** `WFIGS_Incident_Locations_Current` FeatureServer query by point + 50 statute miles; soft-fail when unreachable. Full section shows Size, Discovered (`FireDiscoveryDateTime`), Cost (`EstimatedFinalCost` / `EstimatedCostToDate` as `$final ($toDate)` when both), containment, and behavior. InciWeb incident URLs try the NIFC name slug and a `-fire` variant (e.g. `HIGH LAVA` → `…/wagpf-high-lava-fire`), then confirm via InciWeb Views AJAX content (HEAD is unreliable because blank shells also return HTTP 200). Negative slug probes (no page yet) are re-checked after **60 minutes** so a later InciWeb publish can appear; successful probes stay cached for the session. State map links always offered.
 
 ## Features Added/Enhanced
-- **Sunrise/Sunset Times:** Calculated using NOAA astronomical algorithms based on location coordinates and time zone. During polar night or polar day, sun times use `MM/dd HH:mm` format. All displayed times (hourly forecasts, sunrise, sunset, update times) are shown in the destination location's local timezone, not your system's timezone.
-- **Solar Irradiance:** Clear-sky global horizontal irradiance (GHI) in W/m² at the current time plus peak at location solar noon with time, displayed as "Irradiance: XW/m2 [Peak YW/m2 @ h:mm]" in white when available (including terse mode). Estimate only (NWS does not provide irradiance). With Nerd Font glyphs on, the line is prefixed with a tachometer glyph (``).
+- **Sun tracker / Sunrise-Sunset Times:** Calculated using NOAA astronomical algorithms based on location coordinates and time zone. Current Conditions shows a single-line `Sun:` 12-segment progress meter (daytime gold sunrise → sunset; nighttime blue sunset → next sunrise; polar night/day fallback shows `MM/dd HH:mm` dates). All displayed times (hourly forecasts, sunrise, sunset, update times) are shown in the destination location's local timezone, not your system's timezone.
+- **Precipitation 2.0:** Current Conditions projects the next 12 hours of precipitation probability into 12 color-coded square cells matching the Rain Outlook bands (`0%` unfilled dim cell, `1–10%` White, `11–33%` Cyan, `34–44%` Green, `45–80%` Yellow, `81–100%` Red), followed by the peak percentage (without `chance`). Omitted when peak is `0%`.
+- **Solar Irradiance:** Clear-sky global horizontal irradiance (GHI) in W/m² at the current wall-clock time plus peak at location solar noon with time, displayed as "Irradiance: XW/m² [YW/m² @ HH:mm]" in default color when available (including terse mode). Estimate only (NWS does not provide irradiance). With Nerd Font glyphs on, the line is prefixed with a tachometer glyph (``).
 - **Temperature Trend:** Rising/falling/steady icons on the current temperature line when supported by observation data.
 - **Observed current conditions:** Current Conditions prefer the nearest NWS station’s latest observation when fresh; see [Observed current conditions](#observed-current-conditions).
 - **Estimated WBGT:** Optional `-wbgt` feels-like bracket using Stull wet-bulb + simplified globe term (matches forecast web heuristic).

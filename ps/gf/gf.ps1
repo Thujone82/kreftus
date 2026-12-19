@@ -18,8 +18,8 @@
     For specified 
     locations, OpenStreetMap Nominatim API is used to convert the location to coordinates, 
     then the National Weather Service API fetches current weather, daily forecasts, and alerts.
-    Sunrise and sunset times are calculated astronomically using NOAA algorithms.
-    Moon phase information is calculated using astronomical methods with emoji display.
+    - Sunrise/sunset are shown as a single-line Sun tracker (12-segment day/night progress meter calculated astronomically using NOAA algorithms; polar fallback shows sunrise/sunset dates). With -m / Magic Hours enabled, text tints gold during active Golden Hour and blue during active Blue Hour.
+    - Moon phase information is calculated using astronomical methods with emoji display.
     
     The script includes wind chill and heat index calculations using NWS formulas (or estimated WBGT with -wbgt, aligned with the forecast web app):
     - Wind Chill: Displayed in blue when temperature <= 50°F and difference > 1°F
@@ -29,7 +29,8 @@
     Color-coded weather indicators:
     - Temperature: Blue (<33°F), Red (>89°F), White (normal range)
     - Wind Speed: White (≤5 mph), Yellow (6-9 mph), Red (10-14 mph), Magenta (≥15 mph)
-    - Precipitation: Red (>50%), Yellow (21-50%), White (≤20%)
+    - Precipitation (Current Conditions): 12-hour segmented outlook using Rain-page colors (0% unfilled cell, 1-10% White, 11-33% Cyan, 34-44% Green, 45-80% Yellow, 81-100% Red) with trailing peak percentage (omitted when 0%)
+    - Sun tracker: Daytime gold / nighttime blue 12-segment progress meter; default text color unless Magic Hours is enabled, then gold during active Golden Hour and blue during active Blue Hour
     - Humidity: Cyan (<30%), White (30-60%), Yellow (61-70%), Red (>70%)
     - Dew Point: Cyan (<40°F), White (40-54°F), Yellow (55-64°F), Red (≥65°F)
     - Pressure (Observations): Cyan (<29.50 inHg), White (29.50-30.20), Yellow (>30.20), Alert (extreme)
@@ -462,8 +463,9 @@ if ($Help -or $modeWithoutLocationNeedsHelp) {
     Write-Host ' • Heat Index (Red when temp >= 80°F and difference > 1°F), or WBGT with -wbgt (bracket uses same temp colors as dry bulb; web bracket rules from 75°F)' -ForegroundColor Cyan
     Write-Host " • Humidity" -ForegroundColor Cyan
     Write-Host ' • Wind (glyph by speed: White ≤5 / Yellow 6–9 / Red 10–14 / Magenta 15+; gusts use the same bands from gust mph)' -ForegroundColor Cyan
-    Write-Host " • Sunrise and Sunset times (calculated astronomically)" -ForegroundColor Cyan
-    Write-Host ' • Solar irradiance (clear-sky GHI in W/m² at current time + peak at solar noon; hidden in terse mode; Advanced can default off, use -i)' -ForegroundColor Cyan
+    Write-Host ' • Precipitation (12-hour segmented outlook with Rain-page colors and peak %; omitted at 0%)' -ForegroundColor Cyan
+    Write-Host ' • Sun tracker (single-line 12-segment day/night progress bar; gold/blue tint with active Magic Hours)' -ForegroundColor Cyan
+    Write-Host ' • Solar irradiance (clear-sky GHI in W/m² at current time + peak at solar noon; shown in full and terse modes; Advanced can default off, use -i)' -ForegroundColor Cyan
     Write-Host ' • Magic Hours (Golden/Blue) before Updated when -m is enabled (or Advanced Magic default)' -ForegroundColor Cyan
     Write-Host " • Detailed Forecast" -ForegroundColor Cyan
     Write-Host " • Weather Alerts" -ForegroundColor Cyan
@@ -3177,6 +3179,8 @@ function Initialize-GfGlyphTables {
         'wildfire.check'   = "✅"
         'wildfire.fire'    = "Fire:"
         'precip.drop'      = "☔️"
+        'sun.day'          = (ConvertTo-GfUnicodeChar 0x2600)
+        'sun.night'        = (ConvertTo-GfUnicodeChar 0x263E)
         'label.temp'       = "Temperature:"
         'trend.rising'     = "↗️"
         'trend.falling'    = "↘️"
@@ -3249,6 +3253,8 @@ function Initialize-GfGlyphTables {
         'wildfire.check'   = (ConvertTo-GfUnicodeChar 0xF058)
         'wildfire.fire'    = (ConvertTo-GfUnicodeChar 0xEAF2)  # cod-flame
         'precip.drop'      = (ConvertTo-GfUnicodeChar 0xE34A)
+        'sun.day'          = (ConvertTo-GfUnicodeChar 0xE30D)
+        'sun.night'        = (ConvertTo-GfUnicodeChar 0xE32B)
         'label.temp'       = (ConvertTo-GfUnicodeChar 0xE350)  # weather-thermometer
         'trend.rising'     = (ConvertTo-GfUnicodeChar 0xF062)
         'trend.falling'    = (ConvertTo-GfUnicodeChar 0xF063)
@@ -8247,6 +8253,134 @@ function Get-SunriseSunset {
     }
 }
 
+# Format a non-negative duration in minutes as "Xh Ym" (or "Ym" under 1 hour)
+function Format-DayTrackingDuration {
+    param([double]$RemainingMinutes)
+    $totalMinutes = [Math]::Max(0, [int][Math]::Round($RemainingMinutes))
+    $hours = [Math]::Floor($totalMinutes / 60)
+    $minutes = $totalMinutes % 60
+    if ($hours -gt 0) {
+        return "${hours}h ${minutes}m"
+    }
+    return "${minutes}m"
+}
+
+# Compute single-line day/night tracking state (day: sunrise -> sunset; night: sunset -> next sunrise)
+# Uses location-local minutes-of-day to avoid UTC-midnight wraparound artifacts in Western/Eastern hemispheres.
+function Get-DayTrackingState {
+    param(
+        [object]$SunriseDateTime = $null,
+        [object]$SunsetDateTime = $null,
+        [double]$Latitude = 0,
+        [double]$Longitude = 0,
+        [string]$TimeZoneId = "",
+        [bool]$IsPolarDay = $false,
+        [bool]$IsPolarNight = $false,
+        [DateTime]$NowLocal = (Get-Date)
+    )
+
+    $canCalcAdjacent = ($Latitude -ne 0 -or $Longitude -ne 0) -and -not [string]::IsNullOrWhiteSpace($TimeZoneId)
+
+    if (($SunriseDateTime -isnot [DateTime]) -or ($SunsetDateTime -isnot [DateTime])) {
+        if ($canCalcAdjacent) {
+            $todaySun = Get-SunriseSunset -Latitude $Latitude -Longitude $Longitude -Date $NowLocal.Date -TimeZoneId $TimeZoneId
+            if ($todaySun -and ($todaySun.Sunrise -is [DateTime]) -and ($todaySun.Sunset -is [DateTime])) {
+                $SunriseDateTime = $todaySun.Sunrise
+                $SunsetDateTime = $todaySun.Sunset
+                $IsPolarDay = [bool]$todaySun.IsPolarDay
+                $IsPolarNight = [bool]$todaySun.IsPolarNight
+            }
+        }
+        if (($SunriseDateTime -isnot [DateTime]) -or ($SunsetDateTime -isnot [DateTime])) {
+            return $null
+        }
+    }
+
+    if ($IsPolarDay -or $IsPolarNight) {
+        return @{
+            IsPolar      = $true
+            IsPolarDay   = $IsPolarDay
+            IsPolarNight = $IsPolarNight
+            Sunrise      = [DateTime]$SunriseDateTime
+            Sunset       = [DateTime]$SunsetDateTime
+        }
+    }
+
+    $toMinOfDay = {
+        param([DateTime]$d)
+        return ($d.Hour * 60.0) + $d.Minute + ($d.Second / 60.0)
+    }
+
+    $sr = [DateTime]$SunriseDateTime
+    $ss = [DateTime]$SunsetDateTime
+    $srMin = & $toMinOfDay $sr
+    $ssMin = & $toMinOfDay $ss
+    $nowMin = & $toMinOfDay $NowLocal
+
+    $isDay = $false
+    $startTime = $sr
+    $endTime = $ss
+    $totalMin = 0.0
+    $elapsedMin = 0.0
+    $remainingMin = 0.0
+
+    if ($nowMin -ge $srMin -and $nowMin -lt $ssMin) {
+        $isDay = $true
+        $startTime = $sr
+        $endTime = $ss
+        $totalMin = $ssMin - $srMin
+        $elapsedMin = $nowMin - $srMin
+        $remainingMin = $ssMin - $nowMin
+    } elseif ($nowMin -lt $srMin) {
+        $isDay = $false
+        $prevSs = $ss
+        $prevSsMin = $ssMin
+        if ($canCalcAdjacent) {
+            $prevSun = Get-SunriseSunset -Latitude $Latitude -Longitude $Longitude -Date ($NowLocal.Date.AddDays(-1)) -TimeZoneId $TimeZoneId
+            if ($prevSun -and ($prevSun.Sunset -is [DateTime])) {
+                $prevSs = [DateTime]$prevSun.Sunset
+                $prevSsMin = & $toMinOfDay $prevSs
+            }
+        }
+        $startTime = $prevSs
+        $endTime = $sr
+        $totalMin = (1440.0 - $prevSsMin) + $srMin
+        $elapsedMin = (1440.0 - $prevSsMin) + $nowMin
+        $remainingMin = $srMin - $nowMin
+    } else {
+        $isDay = $false
+        $nextSr = $sr
+        $nextSrMin = $srMin
+        if ($canCalcAdjacent) {
+            $nextSun = Get-SunriseSunset -Latitude $Latitude -Longitude $Longitude -Date ($NowLocal.Date.AddDays(1)) -TimeZoneId $TimeZoneId
+            if ($nextSun -and ($nextSun.Sunrise -is [DateTime])) {
+                $nextSr = [DateTime]$nextSun.Sunrise
+                $nextSrMin = & $toMinOfDay $nextSr
+            }
+        }
+        $startTime = $ss
+        $endTime = $nextSr
+        $totalMin = (1440.0 - $ssMin) + $nextSrMin
+        $elapsedMin = $nowMin - $ssMin
+        $remainingMin = (1440.0 - $nowMin) + $nextSrMin
+    }
+
+    $progress = if ($totalMin -gt 0) { [Math]::Max(0.0, [Math]::Min(1.0, $elapsedMin / $totalMin)) } else { 0.0 }
+    $percent = [int][Math]::Round($progress * 100.0)
+    $remainingMinClamped = [Math]::Max(0.0, $remainingMin)
+
+    return @{
+        IsPolar          = $false
+        IsDay            = $isDay
+        StartTime        = $startTime
+        EndTime          = $endTime
+        Progress         = $progress
+        Percent          = $percent
+        RemainingMinutes = $remainingMinClamped
+        RemainingText    = (Format-DayTrackingDuration -RemainingMinutes $remainingMinClamped)
+    }
+}
+
 # Function to calculate clear-sky solar irradiance (GHI) in W/m² at a given time and location
 function Get-SolarIrradiance {
     param(
@@ -9253,11 +9387,34 @@ function Show-CurrentConditions {
         [bool]$IsPolarNight = $false,
         [bool]$IsPolarDay = $false,
         [bool]$ShowMagicHours = $false,
-        [object]$AlertsData = $null
+        [object]$AlertsData = $null,
+        [object]$HourlyData = $null
     )
 
     if (-not $ShowMagicHours -and $script:showMagicHours) {
         $ShowMagicHours = $true
+    }
+
+    $hourlyForCurrent = $HourlyData
+    if (-not $hourlyForCurrent -and $script:hourlyData) {
+        $hourlyForCurrent = $script:hourlyData
+    }
+
+    # Live wall-clock timestamps shared across Precipitation 2.0, Sun tracker, and Magic Hours
+    $liveNowUtc = [DateTime]::UtcNow
+    $liveNowLocal = Get-Date
+    if (-not [string]::IsNullOrWhiteSpace($TimeZoneId)) {
+        try {
+            $liveTzInfo = Get-ResolvedTimeZoneInfo -TimeZoneId $TimeZoneId
+            $liveNowLocal = [System.TimeZoneInfo]::ConvertTimeFromUtc($liveNowUtc, $liveTzInfo)
+        } catch {
+            $liveNowLocal = Get-Date
+        }
+    }
+
+    $magicHours = $null
+    if ($ShowMagicHours -and $Latitude -ne 0 -and $Longitude -ne 0 -and $TimeZoneId) {
+        $magicHours = Get-MagicHoursSummary -Latitude $Latitude -Longitude $Longitude -NowDateTime $liveNowLocal
     }
 
     if (-not $ShowAqi -and $script:aqiShow) {
@@ -9402,21 +9559,93 @@ function Show-CurrentConditions {
         }
     }
     
-    if ($currentPrecipProb -gt 0) {
-        # Color code precipitation probability
-        $precipColor = if ($currentPrecipProb -gt $script:HIGH_PRECIP_THRESHOLD) { $AlertColor } elseif ($currentPrecipProb -gt $script:MEDIUM_PRECIP_THRESHOLD) { "Yellow" } else { $DefaultColor }
-        Write-GfHost "Precipitation: $currentPrecipProb% chance" -ForegroundColor $precipColor
+    $currentPct = 0
+    if ($null -ne $CurrentPrecipProb -and -not [string]::IsNullOrWhiteSpace([string]$CurrentPrecipProb)) {
+        try {
+            $parsedPrecip = [double]$CurrentPrecipProb
+            if (-not [double]::IsNaN($parsedPrecip) -and -not [double]::IsInfinity($parsedPrecip)) {
+                $currentPct = [Math]::Max(0, [int][Math]::Round($parsedPrecip))
+            }
+        } catch {
+            $currentPct = 0
+        }
+    }
+    $precipOutlook = Get-PrecipOutlook12h -HourlyData $hourlyForCurrent -NowUtc $liveNowUtc
+    $overallPct = if ($precipOutlook) { [Math]::Max([int]$precipOutlook.MaxPercent, $currentPct) } else { $currentPct }
+
+    $cellChar = (ConvertTo-GfUnicodeChar 0x25A0)
+    $emptySegHex = '#4a4a4a'
+
+    if ($overallPct -gt 0) {
+        $peakColor = Get-RainPeakColor -Percent $overallPct
+        Write-GfHost "Precipitation: " -ForegroundColor $DefaultColor -NoNewline
+        if ($precipOutlook) {
+            foreach ($cell in $precipOutlook.Hours) {
+                if ($cell.Percent -eq 0) {
+                    Write-GfTrueColorText -Text $cellChar -ForegroundHex $emptySegHex -NoNewline
+                } else {
+                    Write-Host $cellChar -ForegroundColor $cell.Color -NoNewline
+                }
+            }
+            Write-Host " $overallPct%" -ForegroundColor $peakColor
+        } else {
+            Write-Host "$overallPct%" -ForegroundColor $peakColor
+        }
     }
 
-    # Display sunrise and sunset times
-    if ($IsTerseMode -and $SunriseTime -and $SunsetTime) {
-        Write-Host "Sunrise-Sunset: $SunriseTime-$SunsetTime" -ForegroundColor Yellow
+    # Display single-line Sun tracker (12-segment day/night progress bar)
+    $dayTracking = Get-DayTrackingState -SunriseDateTime $SunriseDateTime -SunsetDateTime $SunsetDateTime -Latitude $Latitude -Longitude $Longitude -TimeZoneId $TimeZoneId -IsPolarDay $IsPolarDay -IsPolarNight $IsPolarNight -NowLocal $liveNowLocal
+    $sunValueHex = $null
+    if ($ShowMagicHours -and $magicHours) {
+        if ($magicHours.Blue.IsActive -and $null -ne $magicHours.Blue.ActiveUntil) {
+            $sunValueHex = '#60a5fa'
+        } elseif ($magicHours.Golden.IsActive -and $null -ne $magicHours.Golden.ActiveUntil) {
+            $sunValueHex = '#f5b82e'
+        }
+    }
+    $writeSunText = {
+        param([string]$Text, [switch]$NoNewline)
+        if ($sunValueHex) {
+            Write-GfTrueColorText -Text $Text -ForegroundHex $sunValueHex -NoNewline:$NoNewline
+        } else {
+            Write-GfHost $Text -ForegroundColor $DefaultColor -NoNewline:$NoNewline
+        }
+    }
+
+    if ($dayTracking) {
+        Write-GfHost "Sun: " -ForegroundColor $DefaultColor -NoNewline
+        if ($dayTracking.IsPolar) {
+            & $writeSunText "$SunriseTime / $SunsetTime"
+        } else {
+            $leftIcon = if ($dayTracking.IsDay) { Get-GfGlyph 'sun.day' } else { Get-GfGlyph 'sun.night' }
+            $rightIcon = if ($dayTracking.IsDay) { Get-GfGlyph 'sun.night' } else { Get-GfGlyph 'sun.day' }
+            $leftTime = Format-GfClockTime -DateTime $dayTracking.StartTime
+            $rightTime = Format-GfClockTime -DateTime $dayTracking.EndTime
+            $totalSegs = 12
+            $filledSegs = [Math]::Max(0, [Math]::Min($totalSegs, [int][Math]::Round($dayTracking.Progress * $totalSegs)))
+            $fillHex = if ($dayTracking.IsDay) { '#eab308' } else { '#3b82f6' }
+            $leadHex = if ($dayTracking.IsDay) { '#fde047' } else { '#93c5fd' }
+            $midDot = (ConvertTo-GfUnicodeChar 0x00B7)
+
+            & $writeSunText "$leftIcon $leftTime " -NoNewline
+            for ($i = 0; $i -lt $totalSegs; $i++) {
+                $segHex = if ($i -lt $filledSegs) {
+                    if ($i -eq ($filledSegs - 1)) { $leadHex } else { $fillHex }
+                } else {
+                    $emptySegHex
+                }
+                Write-GfTrueColorText -Text $cellChar -ForegroundHex $segHex -NoNewline
+            }
+            & $writeSunText " $rightTime $rightIcon $($dayTracking.Percent)% $midDot $($dayTracking.RemainingText)"
+        }
+    } elseif ($IsTerseMode -and $SunriseTime -and $SunsetTime) {
+        Write-GfHost "Sunrise-Sunset: $SunriseTime-$SunsetTime" -ForegroundColor $DefaultColor
     } else {
         if ($SunriseTime) {
-            Write-Host "Sunrise: $SunriseTime" -ForegroundColor Yellow
+            Write-GfHost "Sunrise: $SunriseTime" -ForegroundColor $DefaultColor
         }
         if ($SunsetTime) {
-            Write-Host "Sunset: $SunsetTime" -ForegroundColor Yellow
+            Write-GfHost "Sunset: $SunsetTime" -ForegroundColor $DefaultColor
         }
     }
     if ($SolarIrradiance -and $script:showIrradiance) {
@@ -9434,35 +9663,22 @@ function Show-CurrentConditions {
         Write-GfHost "Next New Moon: $NextNewMoonDate" -ForegroundColor $DefaultColor
     }
 
-    if ($ShowMagicHours -and $Latitude -ne 0 -and $Longitude -ne 0 -and $TimeZoneId) {
-        # Use location-local wall clock — not NWS observation time (can be 15–30+ min stale)
-        # and would keep Golden Hour "active" after it has already ended.
-        $magicRef = Get-Date
-        if (-not [string]::IsNullOrWhiteSpace($TimeZoneId)) {
-            try {
-                $tzInfo = Get-ResolvedTimeZoneInfo -TimeZoneId $TimeZoneId
-                $magicRef = [System.TimeZoneInfo]::ConvertTime((Get-Date), $tzInfo)
-            } catch {
-            }
+    if ($ShowMagicHours -and $magicHours) {
+        $goldenActive = ($magicHours.Golden.IsActive -and $null -ne $magicHours.Golden.ActiveUntil)
+        $blueActive = ($magicHours.Blue.IsActive -and $null -ne $magicHours.Blue.ActiveUntil)
+        $goldenLabel = if ($goldenActive) { "Golden Hour" } else { "Next Golden Hour" }
+        $blueLabel = if ($blueActive) { "Blue Hour" } else { "Next Blue Hour" }
+        $magicPrefix = Get-GfGlyph 'prefix.magic'
+        $goldenValue = Format-MagicHourValue -PeriodState $magicHours.Golden -TimeZoneId $TimeZoneId -ReferenceNow $liveNowLocal
+        $blueValue = Format-MagicHourValue -PeriodState $magicHours.Blue -TimeZoneId $TimeZoneId -ReferenceNow $liveNowLocal
+        if (-not [string]::IsNullOrEmpty($magicPrefix)) {
+            Write-GfHost $magicPrefix -ForegroundColor Yellow -NoNewline
         }
-        $magicHours = Get-MagicHoursSummary -Latitude $Latitude -Longitude $Longitude -NowDateTime $magicRef
-        if ($magicHours) {
-            $goldenActive = ($magicHours.Golden.IsActive -and $null -ne $magicHours.Golden.ActiveUntil)
-            $blueActive = ($magicHours.Blue.IsActive -and $null -ne $magicHours.Blue.ActiveUntil)
-            $goldenLabel = if ($goldenActive) { "Golden Hour" } else { "Next Golden Hour" }
-            $blueLabel = if ($blueActive) { "Blue Hour" } else { "Next Blue Hour" }
-            $magicPrefix = Get-GfGlyph 'prefix.magic'
-            $goldenValue = Format-MagicHourValue -PeriodState $magicHours.Golden -TimeZoneId $TimeZoneId -ReferenceNow $magicRef
-            $blueValue = Format-MagicHourValue -PeriodState $magicHours.Blue -TimeZoneId $TimeZoneId -ReferenceNow $magicRef
-            if (-not [string]::IsNullOrEmpty($magicPrefix)) {
-                Write-GfHost $magicPrefix -ForegroundColor Yellow -NoNewline
-            }
-            Write-GfHost "${goldenLabel}: $goldenValue" -ForegroundColor $DefaultColor
-            if (-not [string]::IsNullOrEmpty($magicPrefix)) {
-                Write-GfHost $magicPrefix -ForegroundColor Blue -NoNewline
-            }
-            Write-GfHost "${blueLabel}: $blueValue" -ForegroundColor $DefaultColor
+        Write-GfHost "${goldenLabel}: $goldenValue" -ForegroundColor $DefaultColor
+        if (-not [string]::IsNullOrEmpty($magicPrefix)) {
+            Write-GfHost $magicPrefix -ForegroundColor Blue -NoNewline
         }
+        Write-GfHost "${blueLabel}: $blueValue" -ForegroundColor $DefaultColor
     }
 
     # Display when we last fetched vs when NWS station last reported (when observation-driven)
@@ -12730,9 +12946,9 @@ function Show-FullWeatherReport {
         } else { 
             "N/A" 
         }
-        # Compute solar irradiance when we have coords, timezone, and DateTime (current + peak at solar noon)
-        $solarStr = Get-SolarIrradianceSummary -Latitude $Lat -Longitude $Lon -CurrentTimeDateTime $CurrentTimeDateTime -TimeZoneId $TimeZone
-        Show-CurrentConditions -City $City -State $State -WeatherIcon $WeatherIcon -CurrentConditions $CurrentConditions -CurrentTemp $CurrentTemp -TempColor $TempColor -CurrentTempTrend $CurrentTempTrend -CurrentWind $CurrentWind -WindColor $WindColor -CurrentWindDir $CurrentWindDir -WindGust $WindGust -CurrentHumidity $CurrentHumidity -CurrentDewPoint $CurrentDewPoint -CurrentPrecipProb $CurrentPrecipProb -CurrentTimeLocal $CurrentTimeLocal -SunriseTime $sunriseTimeStr -SunsetTime $sunsetTimeStr -DefaultColor $DefaultColor -AlertColor $AlertColor -TitleColor $TitleColor -InfoColor $InfoColor -MoonPhase $MoonPhase -MoonEmoji $MoonEmoji -IsFullMoon $IsFullMoon -NextFullMoonDate $NextFullMoonDate -IsNewMoon $IsNewMoon -ShowNextFullMoon $ShowNextFullMoon -ShowNextNewMoon $ShowNextNewMoon -NextNewMoonDate $NextNewMoonDate -SolarIrradiance $solarStr -Latitude $Lat -Longitude $Lon -TimeZoneId $TimeZone -ObservationDateTime $CurrentTimeDateTime -SunriseDateTime $SunriseTime -SunsetDateTime $SunsetTime -IsPolarNight $IsPolarNight -IsPolarDay $IsPolarDay -IsTerseMode $IsTerseMode -ShowAqi $ShowAqi -AqiCategoryName $AqiCategoryName -AqiCategoryNumber $AqiCategoryNumber -O3AQI $O3AQI -O3CategoryNumber $O3CategoryNumber -PM25AQI $PM25AQI -PM25CategoryNumber $PM25CategoryNumber -AlertsData $AlertsData
+        # Compute solar irradiance using live wall-clock time (current + peak at solar noon)
+        $solarStr = Get-SolarIrradianceSummary -Latitude $Lat -Longitude $Lon -CurrentTimeDateTime (Get-Date) -TimeZoneId $TimeZone
+        Show-CurrentConditions -City $City -State $State -WeatherIcon $WeatherIcon -CurrentConditions $CurrentConditions -CurrentTemp $CurrentTemp -TempColor $TempColor -CurrentTempTrend $CurrentTempTrend -CurrentWind $CurrentWind -WindColor $WindColor -CurrentWindDir $CurrentWindDir -WindGust $WindGust -CurrentHumidity $CurrentHumidity -CurrentDewPoint $CurrentDewPoint -CurrentPrecipProb $CurrentPrecipProb -CurrentTimeLocal $CurrentTimeLocal -SunriseTime $sunriseTimeStr -SunsetTime $sunsetTimeStr -DefaultColor $DefaultColor -AlertColor $AlertColor -TitleColor $TitleColor -InfoColor $InfoColor -MoonPhase $MoonPhase -MoonEmoji $MoonEmoji -IsFullMoon $IsFullMoon -NextFullMoonDate $NextFullMoonDate -IsNewMoon $IsNewMoon -ShowNextFullMoon $ShowNextFullMoon -ShowNextNewMoon $ShowNextNewMoon -NextNewMoonDate $NextNewMoonDate -SolarIrradiance $solarStr -Latitude $Lat -Longitude $Lon -TimeZoneId $TimeZone -ObservationDateTime $CurrentTimeDateTime -SunriseDateTime $SunriseTime -SunsetDateTime $SunsetTime -IsPolarNight $IsPolarNight -IsPolarDay $IsPolarDay -IsTerseMode $IsTerseMode -ShowAqi $ShowAqi -AqiCategoryName $AqiCategoryName -AqiCategoryNumber $AqiCategoryNumber -O3AQI $O3AQI -O3CategoryNumber $O3CategoryNumber -PM25AQI $PM25AQI -PM25CategoryNumber $PM25CategoryNumber -AlertsData $AlertsData -HourlyData $HourlyData
     }
 
     if ($ShowTodayForecast) {
@@ -12779,6 +12995,90 @@ function Get-RainSparkline {
     elseif ($RainPercent -le 66) { return @{Char="▄"; Color="Yellow"} }
     elseif ($RainPercent -le 80) { return @{Char="▅"; Color="Yellow"} }
     else { return @{Char="▇"; Color="Red"} }
+}
+
+# Rain-page color band for a precipitation probability percentage (used by Precipitation 2.0)
+function Get-RainPeakColor {
+    param([int]$Percent)
+
+    if ($Percent -le 10) { return "White" }
+    elseif ($Percent -le 33) { return "Cyan" }
+    elseif ($Percent -le 44) { return "Green" }
+    elseif ($Percent -le 80) { return "Yellow" }
+    else { return "Red" }
+}
+
+# Project the next 12 hours of precipitation probability into segmented cells
+function Get-PrecipOutlook12h {
+    param(
+        [object]$HourlyData,
+        [DateTime]$NowUtc = [DateTime]::UtcNow
+    )
+
+    if ($null -eq $HourlyData) { return $null }
+
+    $periods = $null
+    if ($HourlyData -is [Array]) {
+        $periods = $HourlyData
+    } elseif ($HourlyData.properties -and $null -ne $HourlyData.properties.periods) {
+        $periods = @($HourlyData.properties.periods)
+    } else {
+        return $null
+    }
+
+    if ($periods.Count -eq 0) { return $null }
+
+    $startIdx = -1
+    for ($i = 0; $i -lt $periods.Count; $i++) {
+        $p = $periods[$i]
+        if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p.endTime)) {
+            try {
+                $endDto = [DateTimeOffset]::Parse([string]$p.endTime)
+                if ($endDto.UtcDateTime -gt $NowUtc) {
+                    $startIdx = $i
+                    break
+                }
+            } catch {
+            }
+        }
+    }
+    if ($startIdx -lt 0) { $startIdx = 0 }
+
+    $hours = New-Object System.Collections.Generic.List[object]
+    $maxPct = 0
+    for ($offset = 0; $offset -lt 12; $offset++) {
+        $idx = $startIdx + $offset
+        $pct = 0
+        if ($idx -lt $periods.Count) {
+            $p = $periods[$idx]
+            $rawVal = $null
+            if ($null -ne $p -and $null -ne $p.probabilityOfPrecipitation) {
+                $rawVal = $p.probabilityOfPrecipitation.value
+            }
+            if ($null -ne $rawVal -and -not [string]::IsNullOrWhiteSpace([string]$rawVal)) {
+                try {
+                    $parsed = [double]$rawVal
+                    if (-not [double]::IsNaN($parsed) -and -not [double]::IsInfinity($parsed)) {
+                        $pct = [Math]::Max(0, [Math]::Min(100, [int][Math]::Round($parsed)))
+                    }
+                } catch {
+                    $pct = 0
+                }
+            }
+        }
+        if ($pct -gt $maxPct) { $maxPct = $pct }
+        $color = if ($pct -eq 0) { $null } else { Get-RainPeakColor -Percent $pct }
+        $hours.Add(@{
+            Percent = $pct
+            Color   = $color
+        })
+    }
+
+    return @{
+        Hours      = $hours.ToArray()
+        MaxPercent = $maxPct
+        MaxColor   = (Get-RainPeakColor -Percent $maxPct)
+    }
 }
 
 # Function to map wind direction to glyph and get wind speed color
@@ -13359,8 +13659,8 @@ if ($isInteractiveEnvironment -and -not $NoInteractive.IsPresent) {
         } else {
             "N/A"
         }
-        $solarStr = Get-SolarIrradianceSummary -Latitude $lat -Longitude $lon -CurrentTimeDateTime $(Get-CurrentConditionsUpdatedDateTime) -TimeZoneId $timeZone
-        Show-CurrentConditions -City $city -State $state -WeatherIcon $weatherIcon -CurrentConditions $currentConditions -CurrentTemp $currentTemp -TempColor $tempColor -CurrentTempTrend $currentTempTrend -CurrentWind $currentWind -WindColor $windColor -CurrentWindDir $currentWindDir -WindGust $windGust -CurrentHumidity $currentHumidity -CurrentDewPoint $currentDewPoint -CurrentPrecipProb $currentPrecipProb -CurrentTimeLocal $(Get-CurrentConditionsUpdatedDateTime) -SunriseTime $sunriseTimeStr -SunsetTime $sunsetTimeStr -DefaultColor $defaultColor -AlertColor $alertColor -TitleColor $titleColor -InfoColor $infoColor -MoonPhase $moonPhaseInfo.Name -MoonEmoji $moonPhaseInfo.Emoji -IsFullMoon $moonPhaseInfo.IsFullMoon -NextFullMoonDate $moonPhaseInfo.NextFullMoon -IsNewMoon $moonPhaseInfo.IsNewMoon -ShowNextFullMoon $moonPhaseInfo.ShowNextFullMoon -ShowNextNewMoon $moonPhaseInfo.ShowNextNewMoon -NextNewMoonDate $moonPhaseInfo.NextNewMoon -SolarIrradiance $solarStr -Latitude $lat -Longitude $lon -TimeZoneId $timeZone -ObservationDateTime $(Get-CurrentConditionsUpdatedDateTime) -SunriseDateTime $script:sunriseTime -SunsetDateTime $script:sunsetTime -IsPolarNight $script:isPolarNight -IsPolarDay $script:isPolarDay -IsTerseMode $true -AlertsData $script:alertsData
+        $solarStr = Get-SolarIrradianceSummary -Latitude $lat -Longitude $lon -CurrentTimeDateTime (Get-Date) -TimeZoneId $timeZone
+        Show-CurrentConditions -City $city -State $state -WeatherIcon $weatherIcon -CurrentConditions $currentConditions -CurrentTemp $currentTemp -TempColor $tempColor -CurrentTempTrend $currentTempTrend -CurrentWind $currentWind -WindColor $windColor -CurrentWindDir $currentWindDir -WindGust $windGust -CurrentHumidity $currentHumidity -CurrentDewPoint $currentDewPoint -CurrentPrecipProb $currentPrecipProb -CurrentTimeLocal $(Get-CurrentConditionsUpdatedDateTime) -SunriseTime $sunriseTimeStr -SunsetTime $sunsetTimeStr -DefaultColor $defaultColor -AlertColor $alertColor -TitleColor $titleColor -InfoColor $infoColor -MoonPhase $moonPhaseInfo.Name -MoonEmoji $moonPhaseInfo.Emoji -IsFullMoon $moonPhaseInfo.IsFullMoon -NextFullMoonDate $moonPhaseInfo.NextFullMoon -IsNewMoon $moonPhaseInfo.IsNewMoon -ShowNextFullMoon $moonPhaseInfo.ShowNextFullMoon -ShowNextNewMoon $moonPhaseInfo.ShowNextNewMoon -NextNewMoonDate $moonPhaseInfo.NextNewMoon -SolarIrradiance $solarStr -Latitude $lat -Longitude $lon -TimeZoneId $timeZone -ObservationDateTime $(Get-CurrentConditionsUpdatedDateTime) -SunriseDateTime $script:sunriseTime -SunsetDateTime $script:sunsetTime -IsPolarNight $script:isPolarNight -IsPolarDay $script:isPolarDay -IsTerseMode $true -AlertsData $script:alertsData -HourlyData $script:hourlyData
         Show-ForecastText -Title $todayPeriodName -ForecastText $todayForecast -TitleColor $titleColor -DefaultColor $defaultColor
         Show-WeatherAlerts -AlertsData $script:alertsData -AlertColor $alertColor -DefaultColor $defaultColor -InfoColor $infoColor -ShowDetails $false -TimeZone $timeZone
         Show-GfInteractiveControlsBar
