@@ -1,4 +1,4 @@
-﻿package main
+package main
 
 import (
 	"fmt"
@@ -7,10 +7,11 @@ import (
 
 // Hint represents a single logical deduction or step to progress the puzzle.
 type Hint struct {
-	row    int
-	col    int
-	val    int
-	reason string
+	row        int
+	col        int
+	val        int
+	reason     string
+	highlights []cellCoord
 }
 
 type cellCoord struct {
@@ -197,7 +198,7 @@ func checkDirectSingles(b *Board, cand *[9][9]uint16) (Hint, bool) {
 
 // findUnlockedSingle compares current candidates against previous candidates.
 // If any empty cell's candidates dropped to 1 or became a hidden single in a unit, it returns the placed hint.
-func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName string) (Hint, bool) {
+func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName string, peers []cellCoord) (Hint, bool) {
 	// First check if any cell became a Naked Single
 	for r := 0; r < 9; r++ {
 		for c := 0; c < 9; c++ {
@@ -207,10 +208,11 @@ func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName
 				if oldBits > 1 && newBits == 1 {
 					v := singleVal(newCand[r][c])
 					return Hint{
-						row:    r,
-						col:    c,
-						val:    v,
-						reason: fmt.Sprintf("%s unlocks %d at (%d, %d)", techniqueName, v, r+1, c+1),
+						row:        r,
+						col:        c,
+						val:        v,
+						reason:     fmt.Sprintf("%s -> Naked Single", techniqueName),
+						highlights: append([]cellCoord(nil), peers...),
 					}, true
 				}
 			}
@@ -242,10 +244,11 @@ func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName
 			}
 			if oldCount > 1 && newCount == 1 {
 				return Hint{
-					row:    lastR,
-					col:    lastC,
-					val:    num,
-					reason: fmt.Sprintf("%s unlocks %d in box %d at (%d, %d)", techniqueName, num, box+1, lastR+1, lastC+1),
+					row:        lastR,
+					col:        lastC,
+					val:        num,
+					reason:     fmt.Sprintf("%s -> Hidden Single in Box %d", techniqueName, box+1),
+					highlights: append([]cellCoord(nil), peers...),
 				}, true
 			}
 		}
@@ -271,10 +274,11 @@ func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName
 			}
 			if oldCount > 1 && newCount == 1 {
 				return Hint{
-					row:    r,
-					col:    lastC,
-					val:    num,
-					reason: fmt.Sprintf("%s unlocks %d in row %d at (%d, %d)", techniqueName, num, r+1, r+1, lastC+1),
+					row:        r,
+					col:        lastC,
+					val:        num,
+					reason:     fmt.Sprintf("%s -> Hidden Single in Row %d", techniqueName, r+1),
+					highlights: append([]cellCoord(nil), peers...),
 				}, true
 			}
 		}
@@ -300,10 +304,11 @@ func findUnlockedSingle(b *Board, prevCand, newCand *[9][9]uint16, techniqueName
 			}
 			if oldCount > 1 && newCount == 1 {
 				return Hint{
-					row:    lastR,
-					col:    c,
-					val:    num,
-					reason: fmt.Sprintf("%s unlocks %d in col %d at (%d, %d)", techniqueName, num, c+1, lastR+1, c+1),
+					row:        lastR,
+					col:        c,
+					val:        num,
+					reason:     fmt.Sprintf("%s -> Hidden Single in Col %d", techniqueName, c+1),
+					highlights: append([]cellCoord(nil), peers...),
 				}, true
 			}
 		}
@@ -360,7 +365,7 @@ func applyPointing(b *Board, cand *[9][9]uint16) (Hint, bool) {
 				}
 				if elimCount > 0 {
 					desc := fmt.Sprintf("Pointing Line (%d in Box %d)", num, box+1)
-					if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+					if h, ok := findUnlockedSingle(b, cand, &newCand, desc, cells); ok {
 						return h, true
 					}
 				}
@@ -388,7 +393,7 @@ func applyPointing(b *Board, cand *[9][9]uint16) (Hint, bool) {
 				}
 				if elimCount > 0 {
 					desc := fmt.Sprintf("Pointing Line (%d in Box %d)", num, box+1)
-					if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+					if h, ok := findUnlockedSingle(b, cand, &newCand, desc, cells); ok {
 						return h, true
 					}
 				}
@@ -439,8 +444,12 @@ func applyClaiming(b *Board, cand *[9][9]uint16) (Hint, bool) {
 						}
 					}
 					if elimCount > 0 {
+						peers := make([]cellCoord, len(cols))
+						for i, cc := range cols {
+							peers[i] = cellCoord{r, cc}
+						}
 						desc := fmt.Sprintf("Claiming Line (%d in Row %d)", num, r+1)
-						if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+						if h, ok := findUnlockedSingle(b, cand, &newCand, desc, peers); ok {
 							return h, true
 						}
 					}
@@ -486,8 +495,12 @@ func applyClaiming(b *Board, cand *[9][9]uint16) (Hint, bool) {
 						}
 					}
 					if elimCount > 0 {
+						peers := make([]cellCoord, len(rows))
+						for i, rr := range rows {
+							peers[i] = cellCoord{rr, c}
+						}
 						desc := fmt.Sprintf("Claiming Line (%d in Col %d)", num, c+1)
-						if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+						if h, ok := findUnlockedSingle(b, cand, &newCand, desc, peers); ok {
 							return h, true
 						}
 					}
@@ -529,7 +542,7 @@ func applyNakedPairs(b *Board, cand *[9][9]uint16) (Hint, bool) {
 				}
 				if elimCount > 0 {
 					desc := fmt.Sprintf("Naked Pair [%s] in %s", formatDigits(mask), unitName)
-					if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+					if h, ok := findUnlockedSingle(b, cand, &newCand, desc, []cellCoord{ci, cj}); ok {
 						return h, true
 					}
 				}
@@ -620,7 +633,7 @@ func applyHiddenPairs(b *Board, cand *[9][9]uint16) (Hint, bool) {
 				}
 				if elimCount > 0 {
 					desc := fmt.Sprintf("Hidden Pair [%d,%d] in %s", d1, d2, unitName)
-					if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+					if h, ok := findUnlockedSingle(b, cand, &newCand, desc, matchCells); ok {
 						return h, true
 					}
 				}
@@ -715,8 +728,12 @@ func applyXWings(b *Board, cand *[9][9]uint16) (Hint, bool) {
 						}
 					}
 					if elimCount > 0 {
+						peers := []cellCoord{
+							{p1.r, p1.c1}, {p1.r, p1.c2},
+							{p2.r, p2.c1}, {p2.r, p2.c2},
+						}
 						desc := fmt.Sprintf("X-Wing on %d (Rows %d & %d)", num, p1.r+1, p2.r+1)
-						if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+						if h, ok := findUnlockedSingle(b, cand, &newCand, desc, peers); ok {
 							return h, true
 						}
 					}
@@ -767,8 +784,12 @@ func applyXWings(b *Board, cand *[9][9]uint16) (Hint, bool) {
 						}
 					}
 					if elimCount > 0 {
+						peers := []cellCoord{
+							{p1.r1, p1.c}, {p1.r2, p1.c},
+							{p2.r1, p2.c}, {p2.r2, p2.c},
+						}
 						desc := fmt.Sprintf("X-Wing on %d (Cols %d & %d)", num, p1.c+1, p2.c+1)
-						if h, ok := findUnlockedSingle(b, cand, &newCand, desc); ok {
+						if h, ok := findUnlockedSingle(b, cand, &newCand, desc, peers); ok {
 							return h, true
 						}
 					}

@@ -6,8 +6,8 @@
     <title>KREFT.US PROJECTS</title>
     
     <!-- SEO Meta Tags -->
-    <meta name="description" content="KREFT.US — web apps, desktop apps, and CLI tools: Scripted desktop Scriptable widgets, Forecast &amp; GetForecast weather, Split lossless keyframe video splitter, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
-    <meta name="keywords" content="web applications, desktop applications, CLI tools, Scripted, Scriptable Windows widgets, Split video splitter, lossless keyframe splitter, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
+    <meta name="description" content="KREFT.US — web apps, desktop apps, and CLI tools: Scripted desktop Scriptable widgets, Forecast &amp; GetForecast weather, Split lossless keyframe video splitter, TemPy ThermoPro BLE monitor, PDX Heritage Trees, Knucklebones, Sudoku TUI, Sudoku Solver &amp; OCR, Larry, Mastermind, Snake VS, SpiroGen, BTC Track, GENE, Game of Life, Double Pendulum, nfo2go, and terminal utilities for Bitcoin, polling, and file updates.">
+    <meta name="keywords" content="web applications, desktop applications, CLI tools, Scripted, Scriptable Windows widgets, Split video splitter, lossless keyframe splitter, TemPy, ThermoPro, Bitcoin tracker, weather forecast, GetForecast, wildfire, NIFC, Knucklebones, Sudoku, Sudoku Solver, Sudoku OCR, Larry, Mastermind, Conway's Game of Life, double pendulum, snake game, spirograph, genetic algorithm, terminal games, PowerShell scripts, local file update tool, Go applications, Portland Heritage Trees, PDX Heritage Trees, Heritage Trees Oregon, Heritage Trees Portland">
     <meta name="author" content="Thujone82">
     <meta name="robots" content="index, follow">
     <meta name="language" content="English">
@@ -15,7 +15,7 @@
     
     <!-- Open Graph Meta Tags for Social Media -->
     <meta property="og:title" content="KREFT.US PROJECTS">
-    <meta property="og:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
+    <meta property="og:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Sudoku Solver &amp; OCR, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://kreft.us">
     <meta property="og:site_name" content="KREFT.US">
@@ -25,7 +25,7 @@
     <!-- Twitter Card Meta Tags -->
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="KREFT.US PROJECTS">
-    <meta name="twitter:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
+    <meta name="twitter:description" content="Web apps, desktop apps, and CLI tools: Scripted desktop widgets, Forecast &amp; GetForecast weather, TemPy ThermoPro monitor, Heritage Trees, Sudoku TUI, Sudoku Solver &amp; OCR, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.">
     <meta name="twitter:image" content="https://kreft.us/forecast/icons/dark-icon-512.png">
     
     <!-- Additional SEO Meta Tags -->
@@ -270,7 +270,7 @@
         "@type": "WebSite",
         "name": "KREFT.US PROJECTS",
         "url": "https://kreft.us",
-        "description": "Web apps and CLI tools: Forecast and GetForecast weather, TemPy ThermoPro monitor, PDX Heritage Trees, Sudoku TUI, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.",
+        "description": "Web apps and CLI tools: Forecast and GetForecast weather, TemPy ThermoPro monitor, PDX Heritage Trees, Sudoku TUI, Sudoku Solver & OCR, Larry, Mastermind, games, Bitcoin trackers, and interactive simulations.",
         "author": {
             "@type": "Person",
             "name": "Thujone82"
@@ -397,6 +397,13 @@
                     "name": "Sudoku",
                     "description": "Terminal Sudoku game in Go (v1.5) with UTF-8 box drawing, colored digits, Shift/Tab pencil marks, continue saves per difficulty, per-difficulty stats, Best/Fastest playback, and puzzles from the public-domain Sudoku Exchange bank.",
                     "url": "https://kreft.us/sudoku/",
+                    "applicationCategory": "Game"
+                },
+                {
+                    "@type": "SoftwareApplication",
+                    "name": "Sudoku Solver & OCR",
+                    "description": "Cross-platform desktop Sudoku solver and OCR app in Go (v1.1) with step-by-step human-technique hints (Naked/Hidden Singles, Pointing/Claiming Lines, Naked/Hidden Pairs, X-Wings), native Win32 clipboard screenshot & text paste, drag-and-drop import, candidate pencil marks, live conflict/crosshair highlighting, printable PNG export, uniqueness-checked bitmask MRV solver, and 1,000 bundled puzzles.",
+                    "url": "https://kreft.us/sudokusolve/",
                     "applicationCategory": "Game"
                 },
                 {
@@ -762,6 +769,21 @@
                             <div>
                                 <h2>Sudoku v1.5</h2>
                                 <p><b>Sudoku</b> is a terminal puzzle game written in Go with tcell. Fill the 9×9 grid; clues and correct entries lock so they cannot be changed by accident. Wrong digits stay with a red cell. Easy through Diabolical puzzles from the public-domain Sudoku Exchange bank; solved IDs are never offered again. Continue saves one game per difficulty after every move, with per-difficulty Perfect, Successes, Failed, and Best (or Fastest after a perfect). A new record stores a playback on the Solved screen and from the menu (↓ past Quit). Tab or hold Shift for pencil marks. Space pauses, Esc returns to the menu. Downloads and README on the project page.</p>
+                            </div>
+                        </a>
+                    </td>
+                </tr>
+                <tr class="project-row" onclick="window.location.href='./sudokusolve/';">
+                    <td class="project-image-cell">
+                        <a href="./sudokusolve/" tabindex="-1">
+                            <img src="./images/sudokusolve.png" alt="Sudoku Solver &amp; OCR desktop app screenshot showing a dark 9x9 grid, hint and solve controls, and digit keypad" loading="lazy">
+                        </a>
+                    </td>
+                    <td class="project-text-cell">
+                        <a href="./sudokusolve/" tabindex="-1">
+                            <div>
+                                <h2>Sudoku Solver &amp; OCR v1.1</h2>
+                                <p><b>Sudoku Solver &amp; OCR</b> is a cross-platform desktop Sudoku solver written in Go with Ebitengine. Paste a screenshot (<code>Ctrl+V</code>), paste puzzle text (81-char strings, ASCII tables, CSV, or arrays), or drag and drop an image or text file to load any 9×9 board. Step through puzzles with a human-technique <b>Hint</b> engine (Naked/Hidden Singles, Pointing/Claiming Lines, Naked/Hidden Pairs, and X-Wings with supporting-cell outlines), toggle candidate pencil marks (<code>N</code> / <code>Shift+1–9</code>), or solve instantly with a bitmask MRV solver that verifies solution uniqueness. <b>v1.1</b> adds zero-alloc vector rendering, live conflict/crosshair highlighting, native Win32 clipboard reading, two-stage Reset/Clear with <code>Ctrl+Z</code> undo, <code>Ctrl+C</code> copy, printable PNG export (<code>Ctrl+S</code>), and 1,000 bundled puzzles via the header difficulty die. Downloads and README on the project page.</p>
                             </div>
                         </a>
                     </td>

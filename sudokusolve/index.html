@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sudoku Solver &amp; OCR v1.0 - Desktop Puzzle Solver</title>
+    <title>Sudoku Solver &amp; OCR v1.1 - Desktop Puzzle Solver</title>
     <style>
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin:0; padding:0; background:#f4f4f4; color:#333; line-height:1.6; }
         header { background:#333; color:#fff; padding:1.5rem 0; text-align:center; margin-bottom:2rem; position: relative; }
@@ -28,16 +28,16 @@
         .readme-link { padding-left:1em; margin-top:-0.5em; font-size:0.9em; margin-bottom:1rem; }
         @media (max-width:900px){ .project-image-cell, .project-text-cell{ display:block; width:100%; box-sizing:border-box; } .project-image-cell{ max-width:none; padding-right:0; padding-bottom:1rem; } .project-image-cell img{ width:auto; max-width:100%; margin:0; } }
     </style>
-    <meta name="description" content="Sudoku Solver &amp; OCR v1.0 is a cross-platform desktop Sudoku app in Go with OCR screenshot reading, flexible text paste (81-character puzzle strings, ASCII box tables, CSV/TSV, and arrays), backtracking solver, and 1,000 bundled puzzles across four difficulties.">
+    <meta name="description" content="Sudoku Solver &amp; OCR v1.1 is a cross-platform desktop Sudoku app in Go featuring step-by-step human-technique hints, OCR screenshot reading, drag-and-drop import, candidate notes, printable PNG export, uniqueness-checked bitmask MRV solver, and 1,000 bundled puzzles.">
     <link rel="canonical" href="https://kreft.us/sudokusolve/">
-    <meta property="og:title" content="Sudoku Solver &amp; OCR v1.0 - Desktop Puzzle Solver">
-    <meta property="og:description" content="Sudoku Solver &amp; OCR v1.0 is a cross-platform desktop Sudoku app in Go with OCR screenshot reading, flexible text paste (81-character puzzle strings, ASCII box tables, CSV/TSV, and arrays), backtracking solver, and 1,000 bundled puzzles across four difficulties.">
+    <meta property="og:title" content="Sudoku Solver &amp; OCR v1.1 - Desktop Puzzle Solver">
+    <meta property="og:description" content="Sudoku Solver &amp; OCR v1.1 is a cross-platform desktop Sudoku app in Go featuring step-by-step human-technique hints, OCR screenshot reading, drag-and-drop import, candidate notes, printable PNG export, uniqueness-checked bitmask MRV solver, and 1,000 bundled puzzles.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://kreft.us/sudokusolve/">
     <meta property="og:image" content="https://kreft.us/images/sudokusolve.png">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Sudoku Solver &amp; OCR v1.0 - Desktop Puzzle Solver">
-    <meta name="twitter:description" content="Sudoku Solver &amp; OCR v1.0 is a cross-platform desktop Sudoku app in Go with OCR screenshot reading, flexible text paste (81-character puzzle strings, ASCII box tables, CSV/TSV, and arrays), backtracking solver, and 1,000 bundled puzzles across four difficulties.">
+    <meta name="twitter:title" content="Sudoku Solver &amp; OCR v1.1 - Desktop Puzzle Solver">
+    <meta name="twitter:description" content="Sudoku Solver &amp; OCR v1.1 is a cross-platform desktop Sudoku app in Go featuring step-by-step human-technique hints, OCR screenshot reading, drag-and-drop import, candidate notes, printable PNG export, uniqueness-checked bitmask MRV solver, and 1,000 bundled puzzles.">
     <meta name="twitter:image" content="https://kreft.us/images/sudokusolve.png">
 </head>
 <body>
@@ -49,7 +49,7 @@
         <a href="https://github.com/Thujone82/kreftus" target="_blank" rel="noopener noreferrer" class="github-link" title="View on GitHub">
             <img src="../images/github-mark-white.png" alt="GitHub">
         </a>
-        <h1>Sudoku Solver &amp; OCR v1.0</h1>
+        <h1>Sudoku Solver &amp; OCR v1.1</h1>
     </header>
 
     <div class="container">
@@ -61,15 +61,15 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>Sudoku Solver &amp; OCR v1.0</h2>
+                            <h2>Sudoku Solver &amp; OCR v1.1</h2>
                             <p>
-                                <b>Sudoku Solver &amp; OCR</b> is a cross-platform desktop Sudoku application written in Go with Ebitengine. Fill the 9×9 grid interactively, paste a screenshot of any puzzle to have OCR automatically extract and recognize the givens, or paste puzzle text in a variety of common formats. The built-in backtracking solver completes any legal puzzle instantly while rejecting boards with conflicting givens. The app includes 1,000 curated puzzles sampled from the public-domain <a href="https://github.com/grantm/sudoku-exchange-puzzle-bank" target="_blank" rel="noopener noreferrer">Sudoku Exchange Puzzle Bank</a> across Easy, Medium, Hard, and Diabolical tiers.
+                                <b>Sudoku Solver &amp; OCR</b> is a cross-platform desktop Sudoku application written in Go with Ebitengine. Fill the 9×9 grid interactively, paste a screenshot or text grid instantly, or drag and drop an image or text puzzle file right onto the window. Step through puzzles with human-technique hints (complete with supporting-cell highlights), toggle live candidate pencil marks, export clean printable PNGs, or solve instantly with a bitmask MRV solver that verifies solution uniqueness. Includes 1,000 curated puzzles sampled from the public-domain <a href="https://github.com/grantm/sudoku-exchange-puzzle-bank" target="_blank" rel="noopener noreferrer">Sudoku Exchange Puzzle Bank</a> across Easy, Medium, Hard, and Diabolical tiers.
                             </p>
                             <h3>Controls</h3>
-                            <p><b>Board:</b> Click a cell or navigate with arrow keys (wraps at board edges). Enter digits 1–9 with number keys or numpad. Clear a cell with 0, Backspace, or Delete.</p>
-                            <p><b>Keypad:</b> Click digit buttons 1–9 or "Erase Selected Cell" on the right panel.</p>
-                            <p><b>Buttons &amp; Paste:</b> <b>Solve Puzzle</b> solves and completes the rest of a legal board in green. <b>Clear Grid</b> empties all cells. <b>Paste Screenshot (Ctrl+V)</b> reads a puzzle image from the clipboard with animated OCR progress, or parses copied text grids and puzzle strings.</p>
-                            <p><b>Difficulty Die:</b> Left-click the die in the header to load a random puzzle of the active difficulty. Right-click cycles the difficulty tier and die color (green Easy, yellow Medium, red Hard, purple Diabolical). Hovering displays quick helper text.</p>
+                            <p><b>Board:</b> Click a cell or navigate with arrow keys (wraps at board edges). Press <code>Escape</code> to unfocus. Enter digits <code>1–9</code> with number keys or numpad, <code>Shift+1–9</code> to toggle manual notes, or <code>0</code> / Backspace / Delete to clear a cell.</p>
+                            <p><b>Keypad:</b> Left-click digits <code>1–9</code> to enter, right-click to toggle pencil-mark notes, or click <b>Erase Selected Cell</b>. Completed digits dim automatically and active digits display remaining counts.</p>
+                            <p><b>Actions &amp; Shortcuts:</b> <b>Hint (Next Step)</b> places the easiest deduction and highlights supporting cells. <b>Solve Puzzle</b> completes the board and verifies uniqueness. <b>Reset Puzzle / Clear Grid</b> reverts to givens first, then empties the board. <b>Paste</b> (<code>Ctrl+V</code>) reads screenshots or text grids natively, <b>Undo</b> (<code>Ctrl+Z</code>) reverts edits, <b>Notes</b> (<code>N</code>) toggles auto-candidates, <b>Copy</b> (<code>Ctrl+C</code>) copies an 81-char string, and <b>Save</b> (<code>Ctrl+S</code>) writes a printable PNG. Drag &amp; drop any <code>.png</code>, <code>.jpg</code>, or text puzzle file onto the window to load it.</p>
+                            <p><b>Difficulty Die:</b> Left-click the header die to load a random puzzle of the active difficulty. Right-click cycles difficulty and die color (green Easy, yellow Medium, red Hard, purple Diabolical). Hovering displays helper text.</p>
 
                             <h3>Updates</h3>
                             <div id="updates-container">
@@ -82,14 +82,14 @@
 
                             <h3>Features</h3>
                             <ul>
-                                <li><b>Interactive 9×9 Board</b> — Click or arrow keys to select cells; entered givens appear in gold, solver solutions in green.</li>
-                                <li><b>Backtracking Solver</b> — Completes legal puzzles instantly; conflicting givens are rejected with clear error feedback.</li>
-                                <li><b>Optical Character Recognition (OCR)</b> — Paste screenshot (<code>Ctrl+V</code> or button); automated lattice line detection and digit glyph recognition with animated progress.</li>
-                                <li><b>Flexible Text Paste</b> — Automatically reads 81-character puzzle strings (e.g. <code>60005...009</code> with 0, ., _, -, *, or x for blanks), 9×9 multi-line grids, ASCII box-drawing tables, CSV/TSV, and 1D/2D arrays.</li>
-                                <li><b>Difficulty Die &amp; Puzzle Bank</b> — Header die with color feedback; 250 puzzles each for Easy, Medium, Hard, and Diabolical (1,000 total) from Sudoku Exchange Puzzle Bank.</li>
-                                <li><b>Mouseover Tooltip</b> — Dynamic two-line helper text (<code>Click for &lt;Difficulty&gt; Puzzle</code> / <code>Right Click Change Difficulty</code>) appears beside the die.</li>
-                                <li><b>On-screen Keypad</b> — Clean dark-slate UI with 1–9 digit keypad and Erase Selected Cell button.</li>
-                                <li><b>Desktop GUI Subsystem</b> — Cross-platform Go binary with embedded Windows icon, launching directly as a window without an extra console prompt.</li>
+                                <li><b>Step-by-Step Hint Engine</b> — Detects Naked &amp; Hidden Singles, Pointing/Claiming Lines, Naked &amp; Hidden Pairs, and X-Wings, outlining supporting cells in amber and the placed digit in teal.</li>
+                                <li><b>Bitmask + MRV Solver &amp; Uniqueness Check</b> — Solves legal boards near-instantly and alerts you if a puzzle has multiple valid solutions.</li>
+                                <li><b>Live Highlighting</b> — Crosshair row/column/box shading, matching-digit highlighting, and instant crimson conflict detection for typos or OCR misreads.</li>
+                                <li><b>Candidate Pencil Marks</b> — Toggle live auto-candidates (<code>N</code> or <b>Notes</b>) or manage manual notes with <code>Shift+1–9</code> / right-clicking the keypad.</li>
+                                <li><b>Two-Stage Reset &amp; Undo</b> — <b>Reset Puzzle</b> reverts to gold givens before <b>Clear Grid</b> empties the board, backed by a 128-step <code>Ctrl+Z</code> undo stack.</li>
+                                <li><b>Native Win32 Paste &amp; Drag-and-Drop</b> — Instant zero-subprocess clipboard image (<code>PNG</code>, <code>CF_DIB</code>, <code>CF_DIBV5</code>) and text import, plus drag-and-drop for <code>.png</code>, <code>.jpg</code>, and text puzzle files.</li>
+                                <li><b>Copy &amp; Printable PNG Export</b> — Copy an 81-character puzzle string (<code>Ctrl+C</code>) or save a high-contrast 990×990 white-background PNG (<code>Ctrl+S</code>) ready for printing.</li>
+                                <li><b>Crisp Vector UI</b> — Zero-allocation vector rendering, anti-aliased TrueType typography, hover states, aligned keypad with completion dimming, and responsive die tooltips.</li>
                             </ul>
                         </div>
                     </td>
