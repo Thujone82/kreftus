@@ -594,7 +594,7 @@
     if (sec < 60) return Math.ceil(sec) + "s";
     if (sec < 3600) return (sec / 60).toFixed(sec < 600 ? 1 : 0) + "m";
     if (sec < 86400) return (sec / 3600).toFixed(sec < 36000 ? 1 : 0) + "h";
-    if (sec < 86400 * 30) return (sec / 86400).toFixed(1) + "d";
+    if (sec <= 86400 * 180) return (sec / 86400).toFixed(sec < 86400 * 100 ? 1 : 0) + "d";
     if (sec < 86400 * 365 * 100) return (sec / (86400 * 365)).toFixed(1) + "y";
     return "100y+";
   }
@@ -10618,6 +10618,7 @@ function renderPresetsModal() {
   var pendingSwUpdate = false;
   var isCheckingUpdates = false;
   var swRegistrationRef = null;
+  var lastSwRecheckAt = 0;
   var lastUpdateFeedback = { text: "", tone: "" };
 
   function setUpdateFeedback(text, tone) {
@@ -10762,6 +10763,9 @@ function renderPresetsModal() {
     if ($("helpDlg") && typeof $("helpDlg").showModal === "function") {
       $("helpDlg").showModal();
     }
+    if (pendingSwUpdate || (swRegistrationRef && swRegistrationRef.waiting)) {
+      recheckPendingPwaUpdateInBackground(15000);
+    }
     if (!lastUpdateFeedback.text && !isCheckingUpdates && !pendingSwUpdate) {
       getActiveSwInfo().then(function (info) {
         if (!info || !info.buildHash || lastUpdateFeedback.text || isCheckingUpdates || pendingSwUpdate) return;
@@ -10811,26 +10815,72 @@ function renderPresetsModal() {
     setTimeout(reloadOnce, 2500);
   }
 
+  function refreshSwRegistrationWithTimeout(reg, timeoutMs) {
+    if (!reg || typeof reg.update !== "function") return Promise.resolve();
+    lastSwRecheckAt = Date.now();
+    return new Promise(function (resolve) {
+      var settled = false;
+      function done() {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
+      var timer = setTimeout(done, timeoutMs || 4000);
+      try {
+        Promise.resolve(reg.update()).then(done, done);
+      } catch (e) {
+        done();
+      }
+    });
+  }
+
+  function recheckPendingPwaUpdateInBackground(minIntervalMs) {
+    if (isCheckingUpdates) return;
+    if (navigator.onLine === false) return;
+    if (!swRegistrationRef || typeof swRegistrationRef.update !== "function") return;
+    var waitMs = minIntervalMs || 0;
+    if (waitMs > 0 && lastSwRecheckAt > 0 && (Date.now() - lastSwRecheckAt) < waitMs) return;
+    lastSwRecheckAt = Date.now();
+    try {
+      Promise.resolve(swRegistrationRef.update()).catch(function () {});
+    } catch (e) {}
+  }
+
   function waitForInstallingWorker(worker) {
     return new Promise(function (resolve) {
       if (!worker) {
         resolve(null);
         return;
       }
+      if (worker.state === "installed") {
+        resolve(worker);
+        return;
+      }
+      if (worker.state === "redundant" || worker.state === "activated") {
+        resolve(null);
+        return;
+      }
       var settled = false;
+      var timer = null;
+      function onStateChange() {
+        if (worker.state === "installed") {
+          done(worker);
+        } else if (worker.state === "redundant" || worker.state === "activated") {
+          done(null);
+        }
+      }
       function done(result) {
         if (settled) return;
         settled = true;
+        if (timer) clearTimeout(timer);
+        if (typeof worker.removeEventListener === "function") {
+          try { worker.removeEventListener("statechange", onStateChange); } catch (e) {}
+        }
         resolve(result);
       }
-      worker.addEventListener("statechange", function () {
-        if (worker.state === "installed") {
-          done(worker);
-        } else if (worker.state === "redundant") {
-          done(null);
-        }
-      });
-      setTimeout(function () { done(null); }, 8000);
+      worker.addEventListener("statechange", onStateChange);
+      timer = setTimeout(function () { done(null); }, 12000);
     });
   }
 
@@ -10882,23 +10932,24 @@ function renderPresetsModal() {
           swRegistrationRef = reg || swRegistrationRef;
         }
         if (reg) {
-          if (reg.waiting && navigator.serviceWorker.controller) {
-            activateWaitingWorkerAndReload(reg.waiting);
-            return;
+          var hadWaiting = !!(reg.waiting && navigator.serviceWorker.controller);
+          if (hadWaiting) {
+            setUpdateFeedback("Checking for newer build before updating...", "accent");
           }
-          try {
-            await reg.update();
-          } catch (e) {}
-          if (reg.waiting && navigator.serviceWorker.controller) {
-            activateWaitingWorkerAndReload(reg.waiting);
-            return;
-          }
+          // Always recheck the server first so a stale waiting worker doesn't cause back-to-back updates
+          await refreshSwRegistrationWithTimeout(reg, 4000);
+          // Prefer any newly installing worker so it replaces an older waiting worker
           if (reg.installing) {
+            setUpdateFeedback("Downloading latest build...", "accent");
             var installedWorker = await waitForInstallingWorker(reg.installing);
             if (installedWorker && (reg.waiting || installedWorker.state === "installed") && navigator.serviceWorker.controller) {
               activateWaitingWorkerAndReload(reg.waiting || installedWorker);
               return;
             }
+          }
+          if (reg.waiting && navigator.serviceWorker.controller) {
+            activateWaitingWorkerAndReload(reg.waiting);
+            return;
           }
         }
       }
@@ -11010,12 +11061,20 @@ function renderPresetsModal() {
                 pendingSwUpdate = true;
                 setUpdateFeedback("New build ready — click Update ready to reload", "accent");
                 syncPwaToolbarButtons();
-                toast("Update ready — open Help (?) and click Check for updates to reload.");
+                if (!isCheckingUpdates) {
+                  toast("Update ready — open Help (?) and click Update ready to reload.");
+                }
               }
             }
           });
         });
       }).catch(function () {});
+
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible" && (pendingSwUpdate || (swRegistrationRef && swRegistrationRef.waiting))) {
+          recheckPendingPwaUpdateInBackground(300000);
+        }
+      });
     }
 
     syncPwaToolbarButtons();
