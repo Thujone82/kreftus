@@ -3,14 +3,14 @@
 ## Project: gol (GoLPy)
 
 **Author:** Kreft&Cursor  
-**Date:** 2026-06-27  
-**Version:** 1.1.0
+**Date:** 2026-12-29  
+**Version:** 1.2.0
 
 ---
 
 ### Description
 
-`gol` (**GoLPy**) is a pygame desktop port of the Kreft.us [Game of Life](https://kreft.us/gol/) web app. It implements Conway's B3/S23 rules in **wrapped** (toroidal grid sized to the window, 50 cells on the shorter axis) and **infinite** (sparse unbounded) modes, with 57 built-in patterns, play/pause/step controls, pan/zoom, cell aging HSL colors, and in-memory M+/MR snapshots.
+`gol` (**GoLPy**) is a pygame desktop port of the Kreft.us [Game of Life](https://kreft.us/gol/) web app. It implements Conway's B3/S23 rules in **wrapped** (toroidal grid sized to the window, 50 cells on the shorter axis) and **infinite** (sparse unbounded) modes, with 82 built-in categorized patterns, play/pause/step controls, pan/zoom, cell aging HSL colors, and in-memory M+/MR snapshots.
 
 **Not ported:** `pattern.html` RLE designer (use web tool), footer branding, PWA/service worker.
 
@@ -35,8 +35,8 @@
 |--------|------|
 | `gol.py` | Entry point, argparse, path bootstrap |
 | `gol/engine.py` | Grid state, dynamic `grid_cols`/`grid_rows`, `step()`, snapshot/restore |
-| `gol/patterns.py` | Load JSON, `center_pattern()`, `wrapped_grid_layout()` |
-| `gol/patterns.json` | 57 patterns with labels |
+| `gol/patterns.py` | Load JSON, `pattern_groups()`, `pattern_names()`, `center_pattern()`, `wrapped_grid_layout()` |
+| `gol/patterns.json` | 82 patterns with labels and categories |
 | `gol/colors.py` | HSL cell aging |
 | `gol/console.py` | Windows console suppression for GUI launches and windowed stdio helper |
 | `gol/help_text.py` | Shared `--help` epilog and TUI control reference text |
@@ -57,6 +57,7 @@
 {
   "glider": {
     "label": "Glider",
+    "category": "Spaceships",
     "cells": [[1, 0], [2, 1], ...]
   }
 }
@@ -91,8 +92,8 @@ Run from `python/gol/`:
 
 - **zipapp:** `gol.py` → `build/zipapp/__main__.py` + `gol/` package + `gol_tui.py`
 - **Icon:** `python prepare_icon.py build/icon-32.ico build/gol-embedded.ico`
-- **PyInstaller GUI:** `gol.py` → `gol.exe` with pygame (`--noconsole`, excludes textual)
-- **PyInstaller TUI:** `gol_tui.py` → `gol-tui.exe` with textual (console subsystem, excludes pygame)
+- **PyInstaller GUI:** `gol.py` → `gol.exe` with pygame (`--noconsole`, excludes textual + unused heavy deps like numpy/PIL/tkinter)
+- **PyInstaller TUI:** `gol_tui.py` → `gol-tui.exe` with textual (console subsystem, excludes pygame + unused heavy deps)
 
 ---
 
@@ -104,7 +105,10 @@ python -m unittest discover -s tests -v
 ```
 
 - `test_engine.py` — B3/S23, blinker, glider, wrap, snapshot
-- `test_tui_render.py` — terminal grid markup, viewport, centroid
+- `test_patterns.py` — 82 patterns, category grouping, natural sorting, centering, wrapped layout
+- `test_console.py` — Windows GUI console suppression, windowed stdio handling, entry-point dispatch
+- `test_help_text.py` — CLI parser and help epilog
+- `test_tui_render.py` — terminal grid markup, viewport, centroid, high-density rendering
 
 ---
 
@@ -121,6 +125,8 @@ python/gol/
     patterns.json
     colors.py
     config.py
+    console.py
+    help_text.py
     icon.py
     assets/
       32x32.png
@@ -153,4 +159,5 @@ golpy/index.html          # project landing page at repo root (listed on main in
 
 ### Dependencies
 
-- `pygame-ce` — imports as `pygame`; used for window, render, input
+- `pygame-ce` — imports as `pygame`; used for GUI window, render, input
+- `textual` — terminal UI (`-tui` / `gol-tui.exe`)

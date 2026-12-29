@@ -3,10 +3,20 @@
 from __future__ import annotations
 
 import json
+import re
 from importlib import resources
 from pathlib import Path
 
 WRAPPED_MIN_AXIS = 50
+CATEGORY_ORDER: tuple[str, ...] = (
+    "Oscillators",
+    "Spaceships",
+    "Guns & Reflectors",
+    "Puffers & Rakes",
+    "Infinite Growth",
+    "Methuselahs & Seeds",
+)
+DEFAULT_CATEGORY = "Other"
 
 
 def wrapped_grid_layout(
@@ -50,13 +60,38 @@ def _read_patterns_json() -> str:
     raise FileNotFoundError("patterns.json not found in package or PyInstaller bundle")
 
 
-def pattern_names() -> list[tuple[str, str]]:
-    """Sorted (key, label) pairs for UI."""
+def _natural_sort_key(text: str) -> list[int | str]:
+    return [
+        int(tok) if tok.isdigit() else tok.lower()
+        for tok in re.split(r"(\d+)", text)
+    ]
+
+
+def _category_rank(category: str) -> tuple[int, str]:
+    try:
+        return (CATEGORY_ORDER.index(category), category.lower())
+    except ValueError:
+        return (len(CATEGORY_ORDER), category.lower())
+
+
+def pattern_groups() -> list[tuple[str, list[tuple[str, str]]]]:
+    """Return [(category, [(key, label), ...]), ...] ordered by category and natural label."""
     patterns = load_patterns()
-    return sorted(
-        ((key, data["label"]) for key, data in patterns.items()),
-        key=lambda item: item[1].lower(),
-    )
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for key, data in patterns.items():
+        cat = data.get("category") or DEFAULT_CATEGORY
+        grouped.setdefault(cat, []).append((key, data["label"]))
+
+    result: list[tuple[str, list[tuple[str, str]]]] = []
+    for cat in sorted(grouped, key=_category_rank):
+        items = sorted(grouped[cat], key=lambda item: _natural_sort_key(item[1]))
+        result.append((cat, items))
+    return result
+
+
+def pattern_names() -> list[tuple[str, str]]:
+    """(key, label) pairs ordered by category then natural alphabetical label."""
+    return [item for _, items in pattern_groups() for item in items]
 
 
 def get_pattern_cells(name: str) -> list[tuple[int, int]]:

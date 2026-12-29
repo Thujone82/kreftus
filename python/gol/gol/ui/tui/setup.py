@@ -10,7 +10,7 @@ from textual.widgets import OptionList, Static
 from textual.widgets.option_list import Option
 
 from gol.engine import Mode
-from gol.patterns import pattern_names
+from gol.patterns import pattern_groups
 from gol.ui.tui.controls_modal import ControlsModal
 from gol.ui.tui.render import WINDOW_TITLE, Density, set_terminal_window_title
 
@@ -60,16 +60,20 @@ class SetupScreen(Screen):
         initial_density: Density = "low",
     ) -> None:
         super().__init__()
-        self.patterns = pattern_names()
+        self.pattern_groups = pattern_groups()
+        self.patterns: list[tuple[str, str]] = [
+            item for _, items in self.pattern_groups for item in items
+        ]
+        self._key_to_pattern_index = {
+            key: idx for idx, (key, _) in enumerate(self.patterns)
+        }
+        self._option_indices: list[int] = []
         self.mode: Mode = initial_mode
         self.speed = max(10, min(200, initial_speed))
         self.density: Density = initial_density
         self._pattern_index = 0
-        if initial_pattern:
-            for idx, (key, _) in enumerate(self.patterns):
-                if key == initial_pattern:
-                    self._pattern_index = idx
-                    break
+        if initial_pattern and initial_pattern in self._key_to_pattern_index:
+            self._pattern_index = self._key_to_pattern_index[initial_pattern]
 
     @property
     def selected_pattern_key(self) -> str:
@@ -92,11 +96,17 @@ class SetupScreen(Screen):
     def on_mount(self) -> None:
         set_terminal_window_title()
         self.app.console.set_window_title(WINDOW_TITLE)
-        options = [Option(label, id=key) for key, label in self.patterns]
+        options: list[Option] = []
+        self._option_indices = []
+        for category, items in self.pattern_groups:
+            options.append(Option(f"[bold cyan]── {category} ──[/]", disabled=True))
+            for key, label in items:
+                self._option_indices.append(len(options))
+                options.append(Option(f"  {label}", id=key))
         option_list = self.query_one("#pattern-list", OptionList)
         option_list.add_options(options)
-        if self.patterns:
-            option_list.highlighted = self._pattern_index
+        if self._option_indices:
+            option_list.highlighted = self._option_indices[self._pattern_index]
         self._refresh()
 
     def on_screen_resume(self) -> None:
@@ -115,18 +125,22 @@ class SetupScreen(Screen):
             f"Pattern: [yellow]{self.selected_pattern_label}[/] [dim]({self.selected_pattern_key})[/]"
         )
         option_list = self.query_one("#pattern-list", OptionList)
-        if option_list.highlighted != self._pattern_index:
-            option_list.highlighted = self._pattern_index
+        if self._option_indices:
+            target = self._option_indices[self._pattern_index]
+            if option_list.highlighted != target:
+                option_list.highlighted = target
 
     def _sync_pattern_index(self) -> None:
         option_list = self.query_one("#pattern-list", OptionList)
         if option_list.highlighted is not None:
-            self._pattern_index = option_list.highlighted
+            opt = option_list.get_option_at_index(option_list.highlighted)
+            if opt.id in self._key_to_pattern_index:
+                self._pattern_index = self._key_to_pattern_index[opt.id]
         self._refresh()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        if event.option_index is not None:
-            self._pattern_index = event.option_index
+        if event.option and event.option.id in self._key_to_pattern_index:
+            self._pattern_index = self._key_to_pattern_index[event.option.id]
             self._refresh()
 
     def action_set_wrapped(self) -> None:
@@ -141,14 +155,18 @@ class SetupScreen(Screen):
         if not self.patterns:
             return
         self._pattern_index = (self._pattern_index - 1) % len(self.patterns)
-        self.query_one("#pattern-list", OptionList).highlighted = self._pattern_index
+        self.query_one("#pattern-list", OptionList).highlighted = self._option_indices[
+            self._pattern_index
+        ]
         self._refresh()
 
     def action_pattern_down(self) -> None:
         if not self.patterns:
             return
         self._pattern_index = (self._pattern_index + 1) % len(self.patterns)
-        self.query_one("#pattern-list", OptionList).highlighted = self._pattern_index
+        self.query_one("#pattern-list", OptionList).highlighted = self._option_indices[
+            self._pattern_index
+        ]
         self._refresh()
 
     def action_speed_up(self) -> None:

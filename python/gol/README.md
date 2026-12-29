@@ -1,6 +1,6 @@
 # GoLPy — Conway's Game of Life
 
-**Version 1.1**
+**Version 1.2**
 
 Desktop Python port of the [web Game of Life](https://kreft.us/gol/) with pygame.
 
@@ -50,7 +50,7 @@ python gol.py -tui --density high --mode infinite --pattern gosper
 | Toggle cell | Left-click on the grid |
 | Pan | Drag on the grid (infinite always; wrapped when paused) |
 | Zoom | Mouse wheel, toolbar slider, or **+** / **-** (wrapped: when paused only) |
-| Pattern | Toolbar **Pattern..** → scrollable list |
+| Pattern | Toolbar **Pattern..** → categorized scrollable list |
 | Mode | Toolbar **Wrapped** / **Infinite** toggle |
 | Save / Restore | **M+** / **MR** (in-memory snapshot) |
 | Speed | Toolbar speed slider |
@@ -93,7 +93,7 @@ Run `python gol.py --help` for pygame and TUI key reference, or `python gol_tui.
 
 ## Patterns
 
-57 built-in patterns migrated from the web edition (gliders, oscillators, guns, methuselahs, spacefillers, and more). Select from the pattern picker or pass `--pattern`.
+82 built-in patterns shared with the web edition, organized into 6 categories (Oscillators, Spaceships, Guns & Reflectors, Puffers & Rakes, Infinite Growth, Methuselahs & Seeds) with natural alphabetical sorting. Select from the pattern picker or pass `--pattern`.
 
 ## Build (Windows)
 
@@ -116,6 +116,15 @@ From `python/gol/`:
 Icon sources: `build/icon-32.ico` (Windows `.exe` shell icon) and `build/32x32.png` (pygame window title-bar icon).
 
 ## Changelog
+
+### 1.2.0
+
+- Expanded pattern library from 57 to 82 patterns (+25 classics including Simkin Glider Gun, Copperhead, Canada Goose, Weekender, Noah's Ark, Space Rake, Backrake 1, Blom, Bunnies, Queen/Twin Bees Shuttles, and Snark reflector), synced with the web edition
+- Organized patterns into 6 categories with natural alphabetical sorting across GUI picker, TUI setup screen, and web dropdown
+- Windowed `gol.exe` (`--noconsole`) and owned-console suppression for `gol.py`/`gol.pyz` GUI launches so console windows only open in TUI mode
+- Excluded unused packages in `build.ps1`, cutting `gol.exe` and `gol-tui.exe` sizes by ~65%
+- Clipped GUI playfield rendering to the inner canvas and thickened the animated border frame to 4px
+- TUI high-density half-block display (`--density high` / **D**), edit mode (**E**/**T**), and HUD toggle (**H**)
 
 ### 1.1.0
 

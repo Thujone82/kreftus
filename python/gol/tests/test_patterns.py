@@ -5,10 +5,12 @@ from __future__ import annotations
 import unittest
 
 from gol.patterns import (
+    CATEGORY_ORDER,
     WRAPPED_MIN_AXIS,
     center_pattern,
     get_pattern_cells,
     load_patterns,
+    pattern_groups,
     pattern_names,
     wrapped_grid_layout,
 )
@@ -17,16 +19,25 @@ from gol.patterns import (
 class TestPatterns(unittest.TestCase):
     def test_all_patterns_have_cells(self) -> None:
         patterns = load_patterns()
-        self.assertGreater(len(patterns), 50)
+        self.assertEqual(len(patterns), 82)
         for key, data in patterns.items():
             self.assertIn("label", data)
+            self.assertIn("category", data)
+            self.assertIn(data["category"], CATEGORY_ORDER, msg=key)
             self.assertIn("cells", data)
             self.assertGreater(len(data["cells"]), 0, msg=key)
 
-    def test_pattern_names_sorted(self) -> None:
-        names = pattern_names()
-        labels = [label for _, label in names]
-        self.assertEqual(labels, sorted(labels, key=str.lower))
+    def test_pattern_names_grouped_and_naturally_sorted(self) -> None:
+        groups = pattern_groups()
+        self.assertEqual([cat for cat, _ in groups], list(CATEGORY_ORDER))
+        flat = [item for _, items in groups for item in items]
+        self.assertEqual(pattern_names(), flat)
+
+        # Verify natural numeric sorting within Spaceships (2 < 25 < 30 < 56 < 67 < 119)
+        spaceships = dict(groups)["Spaceships"]
+        ship_labels = [label for _, label in spaceships]
+        self.assertLess(ship_labels.index("2-Engine Cordership"), ship_labels.index("25P3H1V0.1"))
+        self.assertLess(ship_labels.index("25P3H1V0.1"), ship_labels.index("119P4H1V0"))
 
     def test_glider_coords(self) -> None:
         cells = get_pattern_cells("glider")

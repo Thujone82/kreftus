@@ -3,17 +3,17 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="GoLPy v1.1 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 57 patterns, gol-tui.exe, pan and zoom, and colorful cell aging.">
-    <title>GoLPy v1.1 — gol</title>
+    <meta name="description" content="GoLPy v1.2 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 82 categorized patterns, windowed gol.exe, gol-tui.exe, pan and zoom, and colorful cell aging.">
+    <title>GoLPy v1.2 — gol</title>
     <link rel="canonical" href="https://kreft.us/golpy/">
-    <meta property="og:title" content="GoLPy v1.1 — Conway's Game of Life">
-    <meta property="og:description" content="GoLPy v1.1 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 57 patterns, gol-tui.exe, pan and zoom, and colorful cell aging.">
+    <meta property="og:title" content="GoLPy v1.2 — Conway's Game of Life">
+    <meta property="og:description" content="GoLPy v1.2 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 82 categorized patterns, windowed gol.exe, gol-tui.exe, pan and zoom, and colorful cell aging.">
     <meta property="og:type" content="website">
     <meta property="og:url" content="https://kreft.us/golpy/">
     <meta property="og:image" content="https://kreft.us/images/golpy.png">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="GoLPy v1.1 — Conway's Game of Life">
-    <meta name="twitter:description" content="GoLPy v1.1 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 57 patterns, gol-tui.exe, pan and zoom, and colorful cell aging.">
+    <meta name="twitter:title" content="GoLPy v1.2 — Conway's Game of Life">
+    <meta name="twitter:description" content="GoLPy v1.2 — pygame desktop and terminal port of Conway's Game of Life with wrapped/infinite modes, 82 categorized patterns, windowed gol.exe, gol-tui.exe, pan and zoom, and colorful cell aging.">
     <meta name="twitter:image" content="https://kreft.us/images/golpy.png">
     <style>
         body {
@@ -191,7 +191,7 @@
         <a href="https://github.com/Thujone82/kreftus" target="_blank" rel="noopener noreferrer" class="github-link" title="View on GitHub">
             <img src="../images/github-mark-white.png" alt="GitHub">
         </a>
-        <h1>GoLPy v1.1 — Game of Life</h1>
+        <h1>GoLPy v1.2 — Game of Life</h1>
     </header>
 
     <div class="container">
@@ -204,10 +204,10 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>GoLPy v1.1</h2>
+                            <h2>GoLPy v1.2</h2>
                             <p>
                                 <b>GoLPy</b> is a pygame desktop port of the Kreft.us <a href="../gol/">web Game of Life</a>.
-                                Run classic Conway B3/S23 cellular automata with colorful cell aging, 57 built-in patterns,
+                                Run classic Conway B3/S23 cellular automata with colorful cell aging, 82 built-in patterns,
                                 and full playback controls. Also available as a browser PWA at <a href="../gol/">gol/</a>.
                             </p>
                             <p><b>Features:</b></p>
@@ -215,7 +215,7 @@
                                 <li><b>Terminal UI:</b> <code>-tui</code> or <code>gol-tui.exe</code> — setup screen then full-terminal simulation. Press <b>C</b> for controls help.</li>
                                 <li><b>Wrapped mode:</b> Toroidal grid sized to the window (pygame) or terminal (<code>-tui</code>). Resize before play to change grid shape; edges wrap like the web edition.</li>
                                 <li><b>Infinite mode:</b> Sparse unbounded grid for spaceships, guns, and large patterns.</li>
-                                <li><b>57 patterns:</b> Gliders, oscillators, Gosper gun, methuselahs, spacefillers, and more.</li>
+                                <li><b>82 patterns:</b> Organized by category — oscillators, spaceships, glider guns &amp; reflectors, puffers &amp; rakes, infinite growth, and methuselahs.</li>
                                 <li><b>Playback:</b> Play/pause, single-step, reset, and adjustable speed.</li>
                                 <li><b>Navigation:</b> Pan and zoom when paused (wrapped pygame) or anytime (infinite); click cells to toggle. <code>-tui</code>: arrows/WASD pan in infinite mode (paused, or while running with follow off via <b>F</b>).</li>
                                 <li><b>Memory:</b> M+ / MR in-memory save and restore.</li>
@@ -235,7 +235,7 @@
                             <p><b>Terminal Edition (TUI only):</b> <a href="../python/gol/gol-tui.exe">gol-tui.exe</a></p>
                             <p class="readme-link">↳ <a href="../python/gol/README.html">README</a></p>
                             <p class="readme-link">↳ <b>py</b> links the source tree — copy the folder, then <code>pip install -r requirements.txt</code> and run <code>python gol.py</code> or <code>python gol_tui.py</code>. <b>pyz</b> needs pygame-ce and textual installed.</p>
-                            <p class="readme-link">↳ <b>exe</b> is the pygame window edition. <b>gol-tui.exe</b> is terminal-only (Textual; no pygame window).</p>
+                            <p class="readme-link">↳ <b>exe</b> is the windowed pygame edition (no console window). <b>gol-tui.exe</b> is terminal-only (Textual; opens a console window for TUI mode).</p>
                             <p class="readme-link">↳ <b>Web edition:</b> <a href="../gol/">gol/</a></p>
                         </div>
                     </td>

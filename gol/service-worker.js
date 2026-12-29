@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gameoflife-cache-v3';
+const CACHE_NAME = 'gameoflife-cache-v4';
 const MANIFEST_URL = './manifest.json';
 
 const URLS_TO_CACHE = [

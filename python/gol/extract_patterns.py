@@ -16,12 +16,25 @@ def main() -> None:
     text = HTML.read_text(encoding="utf-8")
 
     labels: dict[str, str] = {}
-    for match in re.finditer(
-        r'<option value="([^"]+)">([^<]+)</option>', text
-    ):
-        key, label = match.group(1), match.group(2)
-        if key != "none":
-            labels[key] = label
+    categories: dict[str, str] = {}
+    select_match = re.search(r'<select id="pattern">([\s\S]*?)</select>', text)
+    if select_match:
+        select_body = select_match.group(1)
+        current_category: str | None = None
+        for token in re.finditer(
+            r'<optgroup\s+label="([^"]+)">|</optgroup>|<option\s+value="([^"]+)">([^<]+)</option>',
+            select_body,
+        ):
+            if token.group(1) is not None:
+                current_category = token.group(1)
+            elif token.group(0) == "</optgroup>":
+                current_category = None
+            else:
+                key, label = token.group(2), token.group(3)
+                if key != "none":
+                    labels[key] = label
+                    if current_category:
+                        categories[key] = current_category
 
     p_match = re.search(r"const P = (\{[\s\S]*?\n  \});", text)
     if not p_match:
@@ -34,13 +47,17 @@ def main() -> None:
 
     patterns = {}
     for key, cells in coords_map.items():
-        patterns[key] = {
+        entry: dict[str, object] = {
             "label": labels.get(key, key),
-            "cells": cells,
         }
+        if key in categories:
+            entry["category"] = categories[key]
+        entry["cells"] = cells
+        patterns[key] = entry
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(patterns, indent=2) + "\n", encoding="utf-8")
+    payload = (json.dumps(patterns, indent=2) + "\n").replace("\n", "\r\n")
+    OUT.write_bytes(payload.encode("utf-8"))
     print(f"Wrote {len(patterns)} patterns to {OUT}")
 
 

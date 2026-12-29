@@ -127,8 +127,20 @@ class Slider:
 
 
 class PatternPicker:
-    def __init__(self, items: list[tuple[str, str]]) -> None:
-        self.items = items
+    def __init__(
+        self,
+        items: list[tuple[str, str]] | None = None,
+        *,
+        groups: list[tuple[str, list[tuple[str, str]]]] | None = None,
+    ) -> None:
+        self.rows: list[tuple[str | None, str]] = []
+        if groups is not None:
+            for category, entries in groups:
+                self.rows.append((None, category))
+                self.rows.extend(entries)
+        elif items is not None:
+            self.rows.extend(items)
+        self.items = [(k, lbl) for k, lbl in self.rows if k is not None]
         self.visible = False
         self.scroll = 0
         self.row_height = 28
@@ -142,8 +154,8 @@ class PatternPicker:
         self.visible = False
 
     def overlay_rect(self, window_size: tuple[int, int]) -> pygame.Rect:
-        w = min(360, window_size[0] - 40)
-        h = min(420, window_size[1] - 80)
+        w = min(380, window_size[0] - 40)
+        h = min(500, window_size[1] - 60)
         return pygame.Rect((window_size[0] - w) // 2, (window_size[1] - h) // 2, w, h)
 
     def draw(self, surface: pygame.Surface, font: pygame.font.Font, window_size: tuple[int, int]) -> None:
@@ -162,13 +174,18 @@ class PatternPicker:
         clip = pygame.Rect(panel.x + 8, list_top, panel.w - 16, list_height)
         surface.set_clip(clip)
         y = list_top - self.scroll
-        for key, label in self.items:
+        for key, label in self.rows:
             row = pygame.Rect(clip.x, y, clip.w, self.row_height)
             if clip.colliderect(row):
-                if key == self.last_selected:
-                    pygame.draw.rect(surface, (40, 40, 60), row, border_radius=4)
-                text = font.render(label, True, TEXT)
-                surface.blit(text, (row.x + 8, row.y + 6))
+                if key is None:
+                    pygame.draw.rect(surface, BG, row, border_radius=4)
+                    text = font.render(label.upper(), True, ACCENT2)
+                    surface.blit(text, (row.x + 8, row.y + 6))
+                else:
+                    if key == self.last_selected:
+                        pygame.draw.rect(surface, (40, 40, 60), row, border_radius=4)
+                    text = font.render(label, True, TEXT)
+                    surface.blit(text, (row.x + 16, row.y + 6))
             y += self.row_height
         surface.set_clip(None)
 
@@ -189,16 +206,17 @@ class PatternPicker:
                     return None
                 if clip.collidepoint(event.pos):
                     index = (event.pos[1] - list_top + self.scroll) // self.row_height
-                    if 0 <= index < len(self.items):
-                        key, _ = self.items[index]
-                        self.last_selected = key
-                        self.close()
-                        return key
+                    if 0 <= index < len(self.rows):
+                        key, _ = self.rows[index]
+                        if key is not None:
+                            self.last_selected = key
+                            self.close()
+                            return key
             elif event.button == 4:
-                self.scroll = max(0, self.scroll - self.row_height)
+                self.scroll = max(0, self.scroll - self.row_height * 2)
             elif event.button == 5:
-                max_scroll = max(0, len(self.items) * self.row_height - (panel.height - 48))
-                self.scroll = min(max_scroll, self.scroll + self.row_height)
+                max_scroll = max(0, len(self.rows) * self.row_height - (panel.height - 48))
+                self.scroll = min(max_scroll, self.scroll + self.row_height * 2)
         return None
 
 

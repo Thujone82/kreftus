@@ -12,7 +12,7 @@ import pygame
 from gol.colors import cell_rgb
 from gol.engine import GameOfLife, Mode, Snapshot
 from gol.icon import set_window_icon
-from gol.patterns import WRAPPED_MIN_AXIS, pattern_names, wrapped_grid_layout
+from gol.patterns import WRAPPED_MIN_AXIS, pattern_groups, wrapped_grid_layout
 from gol.ui import controls
 
 BASE_DELAY_MS = 16
@@ -59,8 +59,7 @@ class GolApp:
         self._pan_start = (0.0, 0.0)
         self._last_step_ms = 0.0
 
-        names = pattern_names()
-        self.picker = controls.PatternPicker(names)
+        self.picker = controls.PatternPicker(groups=pattern_groups())
         self.toolbar = controls.Toolbar(self.screen.get_width())
         self.toolbar.speed.value = speed
         self._configure_zoom_for_mode()
