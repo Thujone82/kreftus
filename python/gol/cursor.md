@@ -38,6 +38,7 @@
 | `gol/patterns.py` | Load JSON, `center_pattern()`, `wrapped_grid_layout()` |
 | `gol/patterns.json` | 57 patterns with labels |
 | `gol/colors.py` | HSL cell aging |
+| `gol/console.py` | Windows console suppression for GUI launches and windowed stdio helper |
 | `gol/help_text.py` | Shared `--help` epilog and TUI control reference text |
 | `gol/ui/app.py` | pygame window, render, input |
 | `gol/ui/tui/app.py` | Textual app root, `run_tui()` |
@@ -90,8 +91,8 @@ Run from `python/gol/`:
 
 - **zipapp:** `gol.py` → `build/zipapp/__main__.py` + `gol/` package + `gol_tui.py`
 - **Icon:** `python prepare_icon.py build/icon-32.ico build/gol-embedded.ico`
-- **PyInstaller GUI:** `gol.py` → `gol.exe` with pygame (excludes textual)
-- **PyInstaller TUI:** `gol_tui.py` → `gol-tui.exe` with textual (excludes pygame)
+- **PyInstaller GUI:** `gol.py` → `gol.exe` with pygame (`--noconsole`, excludes textual)
+- **PyInstaller TUI:** `gol_tui.py` → `gol-tui.exe` with textual (console subsystem, excludes pygame)
 
 ---
 

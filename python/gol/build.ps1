@@ -1,10 +1,10 @@
-<#
+﻿<#
     Build script for GoLPy (gol.py).
 
     Produces distributable outputs:
       1. gol.pyz      — compressed Python zipapp (run with: python gol.pyz)
-      2. gol.exe      — standalone GUI executable (PyInstaller + pygame)
-      3. gol-tui.exe  — standalone TUI executable (PyInstaller + textual, no pygame)
+      2. gol.exe      — standalone GUI executable (PyInstaller + pygame, no console)
+      3. gol-tui.exe  — standalone TUI executable (PyInstaller + textual, console)
 
     Requires Python 3.11+ in PATH. Installs PyInstaller automatically when missing.
 
@@ -148,7 +148,8 @@ function Invoke-GolPyInstaller {
         [string[]]$HiddenImports,
         [string[]]$CollectSubmodules,
         [string[]]$ExcludeModules = @(),
-        [switch]$IncludeIconAsset
+        [switch]$IncludeIconAsset,
+        [switch]$Windowed
     )
 
     if (-not $ExeName -or -not $EntryScript) {
@@ -169,6 +170,9 @@ function Invoke-GolPyInstaller {
         "--workpath", (Join-Path $buildRoot $WorkSubdir),
         "--specpath", (Join-Path $buildRoot $WorkSubdir)
     )
+    if ($Windowed) {
+        $pyInstallerArgs += "--noconsole"
+    }
     foreach ($module in $HiddenImports) {
         $pyInstallerArgs += "--hidden-import", $module
     }
@@ -220,16 +224,32 @@ function Invoke-GolPyInstaller {
     Write-Host "$ExeName.exe build complete." -ForegroundColor Green
 }
 
+$commonExcludes = @(
+    'numpy', 'PIL', 'tkinter', '_tkinter', 'tcl', 'tk',
+    'setuptools', 'pkg_resources', 'PyInstaller', 'pefile', 'yaml',
+    'unittest', 'test', 'pydoc', 'pydoc_data', 'doctest',
+    'sqlite3', 'xmlrpc'
+)
+
 if ($buildGuiExe) {
+    $guiExcludes = $commonExcludes + @(
+        'textual', 'rich', 'pygments', 'markdown_it', 'linkify_it', 'mdit_py_plugins',
+        'gol.ui.tui', 'pygame.tests', 'pygame.examples', 'pygame.docs',
+        'asyncio', 'multiprocessing', 'ssl', '_ssl'
+    )
     Invoke-GolPyInstaller -ExeName 'gol' -EntryScript 'gol.py' -WorkSubdir 'pyinstaller-gui' `
-        -HiddenImports @('pygame') -CollectSubmodules @('pygame') -ExcludeModules @('textual') -IncludeIconAsset
-    Write-Host "  GUI executable (pygame; icons: build/icon-32.ico, build/32x32.png)" -ForegroundColor DarkGray
+        -HiddenImports @('pygame') -CollectSubmodules @() -ExcludeModules $guiExcludes -IncludeIconAsset -Windowed
+    Write-Host "  GUI executable (windowed / no console; pygame; icons: build/icon-32.ico, build/32x32.png)" -ForegroundColor DarkGray
 } elseif ($useUpx) {
     Write-Host "UPX applies to gol.exe only; pass -exe with -upx." -ForegroundColor DarkGray
 }
 
 if ($buildTuiExe) {
+    $tuiExcludes = $commonExcludes + @(
+        'pygame', 'pygame_ce', 'gol.ui.app', 'gol.ui.controls', 'gol.icon',
+        'pygments', 'markdown_it', 'linkify_it', 'mdit_py_plugins'
+    )
     Invoke-GolPyInstaller -ExeName 'gol-tui' -EntryScript 'gol_tui.py' -WorkSubdir 'pyinstaller-tui' `
-        -HiddenImports @('textual') -CollectSubmodules @('textual') -ExcludeModules @('pygame', 'pygame_ce')
-    Write-Host "  TUI executable (textual only; no pygame)" -ForegroundColor DarkGray
+        -HiddenImports @('textual') -CollectSubmodules @('textual') -ExcludeModules $tuiExcludes
+    Write-Host "  TUI executable (console; textual only; no pygame)" -ForegroundColor DarkGray
 }

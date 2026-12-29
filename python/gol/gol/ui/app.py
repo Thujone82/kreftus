@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 
+os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame
 
 from gol.colors import cell_rgb
@@ -15,7 +17,7 @@ from gol.ui import controls
 
 BASE_DELAY_MS = 16
 BORDER_HUE_INCREMENT = 1.5
-FRAME_BORDER = 2
+FRAME_BORDER = 4
 MIN_WINDOW = (480, 400)
 
 
@@ -437,12 +439,14 @@ class GolApp:
         self.toolbar.draw(self.screen, self.small_font)
         outer = self._play_outer()
         inner = self._play_inner()
-        border_color = self._border_color() if self.running_sim else controls.ACCENT
-        pygame.draw.rect(self.screen, border_color, outer)
         pygame.draw.rect(self.screen, controls.PANEL, inner)
+        self.screen.set_clip(inner)
         self._draw_grid(self.screen, inner)
         self._draw_cells(self.screen, inner)
         self._draw_overlays(self.screen, inner)
+        self.screen.set_clip(None)
+        border_color = self._border_color() if self.running_sim else controls.ACCENT
+        pygame.draw.rect(self.screen, border_color, outer, width=FRAME_BORDER)
         self.picker.draw(self.screen, self.small_font, self.screen.get_size())
         pygame.display.flip()
 

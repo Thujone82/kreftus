@@ -10,10 +10,12 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from gol.console import ensure_stdio
 from gol.help_text import build_parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    ensure_stdio(attach_parent=False)
     args = build_parser(tui_only=True).parse_args(argv)
     speed = max(10, min(200, args.speed))
     from gol.ui.tui.app import run_tui

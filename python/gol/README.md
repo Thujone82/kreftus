@@ -109,8 +109,8 @@ From `python/gol/`:
 
 | Output | Usage |
 |--------|--------|
-| `gol.exe` | Standalone GUI executable (PyInstaller + pygame) |
-| `gol-tui.exe` | Standalone terminal executable (Textual only; launches TUI by default) |
+| `gol.exe` | Standalone GUI executable (PyInstaller + pygame, windowed / no console window) |
+| `gol-tui.exe` | Standalone terminal executable (Textual only; console window for TUI mode) |
 | `gol.pyz` | `python gol.pyz` — requires pygame-ce and textual installed |
 
 Icon sources: `build/icon-32.ico` (Windows `.exe` shell icon) and `build/32x32.png` (pygame window title-bar icon).
