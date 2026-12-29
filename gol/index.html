@@ -999,8 +999,8 @@ window.addEventListener('DOMContentLoaded', function() {
             }
           });
           
-          // Check for updates on page load
-          reg.update();
+          // Check for updates in the background after load (ignore offline errors)
+          reg.update().catch(() => {});
         })
         .catch(err => console.error('SW registration failed', err));
     });
@@ -1008,6 +1008,7 @@ window.addEventListener('DOMContentLoaded', function() {
 
   // Function to show update notification
   function showUpdateNotification(message) {
+    if (document.getElementById('updateBtn')) return;
     // Create notification element
     const notification = document.createElement('div');
     notification.style.cssText = `
