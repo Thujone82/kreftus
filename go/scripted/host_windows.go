@@ -26,8 +26,10 @@ type winHost struct {
 	iconBig    uintptr
 	iconSmall  uintptr
 
-	msgHwnd uintptr
-	tray    trayIcon
+	msgHwnd          uintptr
+	wmTaskbarCreated uintptr
+	trayRestoreGen   uint64
+	tray             trayIcon
 
 	mgrHwnd     uintptr
 	mgrChromium *edge.Chromium
@@ -127,7 +129,9 @@ func (h *winHost) Run(startMinimized bool) error {
 	if err := h.createMessageWindow(); err != nil {
 		return err
 	}
-	h.tray.init(h.msgHwnd, h.iconSmall, "Scripted — Desktop Scriptable Widgets")
+	if !h.tray.init(h.msgHwnd, h.iconSmall, "Scripted — Desktop Scriptable Widgets") {
+		h.ensureTrayIconUI("System tray icon registered after shell startup")
+	}
 	defer h.tray.remove()
 
 	h.curDesktopID = getCurrentVirtualDesktopID()
@@ -197,7 +201,56 @@ func (h *winHost) createMessageWindow() error {
 		return fmt.Errorf("create message window: %w", err)
 	}
 	h.msgHwnd = hwnd
+	h.wmTaskbarCreated = registerWindowMessage("TaskbarCreated")
+	if h.wmTaskbarCreated != 0 && procChangeWindowMessageFilterEx.Find() == nil {
+		_, _, _ = procChangeWindowMessageFilterEx.Call(hwnd, h.wmTaskbarCreated, msgfltAllow, 0)
+	}
 	return nil
+}
+
+func (h *winHost) ensureTrayIconUI(reason string) {
+	h.trayRestoreGen++
+	gen := h.trayRestoreGen
+	if h.tray.restore() {
+		if reason != "" {
+			h.ctrl.AppendLog("", "system", "info", reason)
+		}
+		return
+	}
+	go func(gen uint64, reason string) {
+		delays := []time.Duration{
+			500 * time.Millisecond,
+			1500 * time.Millisecond,
+			3 * time.Second,
+			5 * time.Second,
+		}
+		for _, d := range delays {
+			time.Sleep(d)
+			done := make(chan bool, 1)
+			h.dispatchUI(func() {
+				if h.quitting || h.trayRestoreGen != gen || h.tray.added {
+					done <- true
+					return
+				}
+				if h.tray.restore() {
+					if reason != "" {
+						h.ctrl.AppendLog("", "system", "info", reason)
+					}
+					done <- true
+					return
+				}
+				done <- false
+			})
+			select {
+			case stop := <-done:
+				if stop {
+					return
+				}
+			case <-time.After(10 * time.Second):
+				return
+			}
+		}
+	}(gen, reason)
 }
 
 func (h *winHost) ensureManagerWindow(focusWidgetID string, openAdd bool) error {
@@ -374,6 +427,9 @@ func (h *winHost) Quit() {
 
 func (h *winHost) ShowManager(focusWidgetID string, openAdd bool) {
 	h.dispatchUI(func() {
+		if !h.tray.added {
+			h.ensureTrayIconUI("Restored system tray icon")
+		}
 		if h.mgrHwnd == 0 {
 			if err := h.ensureManagerWindow(focusWidgetID, openAdd); err != nil {
 				showFatalError("Scripted", err.Error())
@@ -740,6 +796,17 @@ func (h *winHost) ActiveWorkArea() (int, int, int, int) {
 func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	h := activeWinHost
 	if h != nil {
+		if h.wmTaskbarCreated != 0 && msg == h.wmTaskbarCreated {
+			h.tray.added = false
+			h.ensureTrayIconUI("Explorer taskbar restarted; restored system tray icon")
+			if cur := getCurrentVirtualDesktopID(); cur != "" {
+				h.curDesktopID = cur
+			}
+			for _, w := range h.ctrl.store.Widgets() {
+				h.createOrUpdateWidgetUI(w)
+			}
+			return 0
+		}
 		switch msg {
 		case wmAppShowManager:
 			h.ShowManager("", false)
@@ -794,6 +861,9 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			if wp == pbtApmResumeAutomatic || wp == pbtApmResumeSuspend {
 				go func() {
 					time.Sleep(3 * time.Second)
+					h.dispatchUI(func() {
+						h.ensureTrayIconUI("")
+					})
 					h.ctrl.RefreshAll()
 				}()
 			}

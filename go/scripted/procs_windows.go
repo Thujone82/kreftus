@@ -83,6 +83,7 @@ var (
 	procAppendMenuW                   = user32.NewProc("AppendMenuW")
 	procTrackPopupMenu                = user32.NewProc("TrackPopupMenu")
 	procChangeWindowMessageFilterEx   = user32.NewProc("ChangeWindowMessageFilterEx")
+	procRegisterWindowMessageW        = user32.NewProc("RegisterWindowMessageW")
 	procRegisterHotKey                = user32.NewProc("RegisterHotKey")
 	procUnregisterHotKey              = user32.NewProc("UnregisterHotKey")
 
@@ -312,6 +313,13 @@ func copyUTF16(dst []uint16, s string) {
 		return
 	}
 	copy(dst, u)
+}
+
+func registerWindowMessage(name string) uintptr {
+	p := utf16Ptr(name)
+	r, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(p)))
+	runtime.KeepAlive(p)
+	return r
 }
 
 func enablePerMonitorDPI() {

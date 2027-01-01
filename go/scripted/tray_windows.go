@@ -51,28 +51,56 @@ type notifyIconDataW struct {
 type trayIcon struct {
 	hwnd  uintptr
 	icon  uintptr
+	tip   string
 	added bool
 }
 
-func (t *trayIcon) init(hwnd, icon uintptr, tip string) {
-	t.hwnd = hwnd
-	t.icon = icon
+func (t *trayIcon) notifyData() notifyIconDataW {
 	var nid notifyIconDataW
 	nid.cbSize = uint32(unsafe.Sizeof(nid))
-	nid.hWnd = hwnd
+	nid.hWnd = t.hwnd
 	nid.uID = 1
 	nid.uFlags = nifMessage | nifIcon | nifTip
 	nid.uCallbackMessage = wmTrayCallback
-	nid.hIcon = icon
-	copyUTF16(nid.szTip[:], tip)
+	nid.hIcon = t.icon
+	copyUTF16(nid.szTip[:], t.tip)
+	return nid
+}
 
+func (t *trayIcon) init(hwnd, icon uintptr, tip string) bool {
+	t.hwnd = hwnd
+	t.icon = icon
+	t.tip = tip
+	return t.add()
+}
+
+func (t *trayIcon) add() bool {
+	if t.hwnd == 0 {
+		return false
+	}
+	nid := t.notifyData()
 	r, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid)))
 	runtime.KeepAlive(&nid)
 	t.added = r != 0
+	return t.added
+}
+
+func (t *trayIcon) restore() bool {
+	if t.hwnd == 0 {
+		return false
+	}
+	if t.add() {
+		return true
+	}
+	nid := t.notifyData()
+	r, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	runtime.KeepAlive(&nid)
+	t.added = r != 0
+	return t.added
 }
 
 func (t *trayIcon) remove() {
-	if !t.added {
+	if !t.added || t.hwnd == 0 {
 		return
 	}
 	var nid notifyIconDataW
