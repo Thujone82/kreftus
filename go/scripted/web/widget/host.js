@@ -7,6 +7,16 @@
   const token = params.get("token") || "";
   const isPreview = params.get("preview") === "1";
 
+  // Strip the auth token from the URL bar once captured (non-preview desktop widgets).
+  if (!isPreview && token && window.history && typeof window.history.replaceState === "function") {
+    try {
+      const cleanParams = new URLSearchParams(window.location.search);
+      cleanParams.delete("token");
+      const qs = cleanParams.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : ""));
+    } catch (_) {}
+  }
+
   const stage = document.getElementById("stage");
   const resizeLayer = document.getElementById("resize-layer");
   const highlightRing = document.getElementById("highlight-ring");
@@ -700,12 +710,66 @@
     return { root, dateSink };
   }
 
+  function clearStaleBadge(slot) {
+    if (!slot || !slot.wrapperEl) return;
+    const existing = slot.wrapperEl.querySelector(".sw-stale-badge");
+    if (existing) existing.remove();
+  }
+
+  function clearSlotRetry(slot) {
+    if (slot && slot.retryTimer) {
+      clearTimeout(slot.retryTimer);
+      slot.retryTimer = null;
+    }
+  }
+
+  function showStaleBadge(slot, msg) {
+    if (!slot || !slot.wrapperEl) return;
+    clearStaleBadge(slot);
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = "sw-stale-badge";
+    badge.textContent = "!";
+    badge.title = `Update failed (showing last good render): ${msg}\nClick to retry now.`;
+    badge.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+    });
+    badge.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearSlotRetry(slot);
+      runCardSlot(slot);
+    });
+    slot.wrapperEl.appendChild(badge);
+  }
+
+  function parseErrorLine(err) {
+    const stack = String((err && err.stack) || "");
+    const m = stack.match(/<anonymous>:(\d+):(\d+)/);
+    if (!m) return 0;
+    const rawLine = parseInt(m[1], 10);
+    // AsyncFunction prepends 2 wrapper header lines in V8.
+    return rawLine > 2 ? rawLine - 2 : rawLine;
+  }
+
+  function notifyPreviewStatus(ok, msg, line) {
+    if (!isPreview || !window.parent || window.parent === window) return;
+    try {
+      window.parent.postMessage(
+        ok ? { type: "scriptedPreviewOK" } : { type: "scriptedPreviewError", message: msg, line: line || 0 },
+        "*"
+      );
+    } catch (_) {}
+  }
+
   function mountSlotContent(slot, rootEl, dateSink) {
     if (!slot || !slot.wrapperEl) return;
     releaseMediaIn(slot.wrapperEl);
     slot.wrapperEl.innerHTML = "";
     slot.wrapperEl.appendChild(rootEl);
     slot.dateEls = dateSink || [];
+    slot.hasRendered = true;
+    slot.errorCount = 0;
+    clearSlotRetry(slot);
     requestAnimationFrame(() => fitScaledText(rootEl));
     ensureDateTicker();
   }
@@ -714,6 +778,7 @@
     if (!slot || !slot.wrapperEl) return;
     releaseMediaIn(slot.wrapperEl);
     slot.dateEls = [];
+    slot.hasRendered = false;
     slot.wrapperEl.innerHTML = `<div class="sw-error-box"><div class="sw-error-title">${escapeHTML(title)}</div><div class="sw-error-msg">${escapeHTML(msg)}</div></div>`;
   }
 
@@ -796,15 +861,35 @@
     } catch (_) {}
   }
 
+  const ERROR_RETRY_DELAYS_MS = [15000, 45000, 120000];
+
+  function scheduleSlotRetry(slot) {
+    if (isPreview || !slot) return;
+    clearSlotRetry(slot);
+    const attempt = Math.min(slot.errorCount || 0, ERROR_RETRY_DELAYS_MS.length - 1);
+    const delay = ERROR_RETRY_DELAYS_MS[attempt];
+    slot.errorCount = (slot.errorCount || 0) + 1;
+    slot.retryTimer = setTimeout(() => {
+      slot.retryTimer = null;
+      if (cardSlots.includes(slot)) {
+        runCardSlot(slot);
+      }
+    }, delay);
+  }
+
   async function runCardSlot(slot, actionOpts = {}) {
     if (!slot || slot.isRunning) return;
     slot.isRunning = true;
     const started = performance.now();
     const item = slot.item || { id: "primary", scriptName: "" };
+    const timeoutSec = Math.max(5, Math.min(300, Number((currentPayload && currentPayload.settings && currentPayload.settings.scriptTimeoutSeconds) || 45)));
+    const abortCtrl = typeof AbortController === "function" ? new AbortController() : null;
+    let timeoutHandle = null;
 
     try {
       if (slot.scriptErr) {
         mountSlotError(slot, "SCRIPT NOT FOUND", slot.scriptErr);
+        notifyPreviewStatus(false, slot.scriptErr, 0);
         await reportResult({
           itemId: item.id,
           ok: false,
@@ -829,22 +914,36 @@
         screenScale: currentPayload.screenScale,
         scriptName: item.scriptName,
         sysinfo: currentPayload.sysinfo || null,
+        signal: abortCtrl ? abortCtrl.signal : undefined,
         onLog: pushLog,
       });
 
       try {
-        const result = await env.execute(slot.scriptSource);
+        const timeoutPromise = new Promise((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            if (abortCtrl && !abortCtrl.signal.aborted) abortCtrl.abort();
+            reject(new Error(`Script execution timed out after ${timeoutSec}s`));
+          }, timeoutSec * 1000);
+        });
+        const result = await Promise.race([env.execute(slot.scriptSource), timeoutPromise]);
         const elapsed = Math.round(performance.now() - started);
 
         if (!result || !result.widget) {
           const msg = "Script finished without calling Script.setWidget(widget).";
-          mountSlotError(slot, "NO WIDGET OUTPUT", msg);
+          if (slot.hasRendered && !isPreview) {
+            showStaleBadge(slot, msg);
+            scheduleSlotRetry(slot);
+          } else {
+            mountSlotError(slot, "NO WIDGET OUTPUT", msg);
+          }
+          notifyPreviewStatus(false, msg, 0);
           await reportResult({ itemId: item.id, ok: false, durationMs: elapsed, error: msg });
           return;
         }
 
         const { root, dateSink } = renderWidgetTree(result.widget);
         mountSlotContent(slot, root, dateSink);
+        notifyPreviewStatus(true);
 
         if (typeof result.relevance === "number" && isFinite(result.relevance)) {
           slot.relevance = result.relevance;
@@ -865,11 +964,19 @@
           relevance: slot.relevance,
         });
       } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
         if (typeof env.dispose === "function") env.dispose();
       }
     } catch (err) {
       const msg = String(err && (err.stack || err.message) ? (err.message || err.stack) : err);
-      mountSlotError(slot, "SCRIPT ERROR", msg);
+      const line = parseErrorLine(err);
+      if (slot.hasRendered && !isPreview) {
+        showStaleBadge(slot, msg);
+        scheduleSlotRetry(slot);
+      } else {
+        mountSlotError(slot, "SCRIPT ERROR", msg);
+      }
+      notifyPreviewStatus(false, msg, line);
       await reportResult({
         itemId: item.id,
         ok: false,
@@ -877,6 +984,7 @@
         error: msg,
       });
     } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
       slot.isRunning = false;
     }
   }
@@ -1130,6 +1238,7 @@
   }
 
   function rebuildCardPool(cards, preserveIdx) {
+    for (const s of cardSlots) clearSlotRetry(s);
     releaseMediaIn(stage);
     stage.innerHTML = "";
     cardSlots = [];
@@ -1150,6 +1259,9 @@
         wrapperEl,
         dateEls: [],
         isRunning: false,
+        hasRendered: false,
+        errorCount: 0,
+        retryTimer: null,
         relevance: 0,
       });
     });
@@ -1412,6 +1524,17 @@
       highlightRing.classList.remove("peek");
     } else if (data === "host:snap:1" || data === "host:snap:0") {
       highlightRing.classList.toggle("snap", data === "host:snap:1");
+    } else if (data.startsWith("host:dpi:")) {
+      const scale = parseFloat(data.slice("host:dpi:".length));
+      if (currentPayload && isFinite(scale) && scale > 0) {
+        currentPayload.screenScale = scale;
+        applyScale();
+      }
+    } else if (data === "host:theme:dark" || data === "host:theme:light") {
+      if (currentPayload) {
+        currentPayload.systemDark = data === "host:theme:dark";
+        Promise.all(cardSlots.map((slot) => runCardSlot(slot)));
+      }
     } else if (data.startsWith("host:highlight:")) {
       window.__scriptedHighlight(Number(data.slice("host:highlight:".length)));
     }

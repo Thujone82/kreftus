@@ -31,9 +31,10 @@ type UpdateCheckResult struct {
 	LatestVer     string `json:"latestVersion,omitempty"`
 	LatestCommit  string `json:"latestCommit,omitempty"`
 	LatestDate    string `json:"latestDate,omitempty"`
-	LatestMessage string `json:"latestMessage,omitempty"`
-	LatestSHA256  string `json:"latestSha256,omitempty"`
-	CanSelfUpdate bool   `json:"canSelfUpdate"`
+	LatestMessage string   `json:"latestMessage,omitempty"`
+	LatestSHA256  string   `json:"latestSha256,omitempty"`
+	ReleaseNotes  []string `json:"releaseNotes,omitempty"`
+	CanSelfUpdate bool     `json:"canSelfUpdate"`
 	DownloadURL   string `json:"downloadUrl,omitempty"`
 	ProjectURL    string `json:"projectUrl,omitempty"`
 	CheckedAt     string `json:"checkedAt"`
@@ -41,10 +42,11 @@ type UpdateCheckResult struct {
 }
 
 type versionManifest struct {
-	Version   string            `json:"version"`
-	BuildTime string            `json:"buildTime"`
-	Commit    string            `json:"commit"`
-	SHA256    map[string]string `json:"sha256,omitempty"`
+	Version      string            `json:"version"`
+	BuildTime    string            `json:"buildTime"`
+	Commit       string            `json:"commit"`
+	SHA256       map[string]string `json:"sha256,omitempty"`
+	ReleaseNotes []string          `json:"releaseNotes,omitempty"`
 }
 
 type githubCommitItem struct {
@@ -245,6 +247,9 @@ func checkForUpdatesWithURLs(manifestURL, commitsURL string) UpdateCheckResult {
 			res.LatestCommit = strings.TrimSpace(m.Commit)
 			if len(m.SHA256) > 0 {
 				res.LatestSHA256 = strings.ToLower(strings.TrimSpace(m.SHA256[runtime.GOARCH]))
+			}
+			if len(m.ReleaseNotes) > 0 {
+				res.ReleaseNotes = append([]string(nil), m.ReleaseNotes...)
 			}
 		}
 	}

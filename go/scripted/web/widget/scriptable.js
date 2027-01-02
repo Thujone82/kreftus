@@ -6,7 +6,7 @@
   const MONO_FONT = '"Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace';
   const ROUNDED_FONT = '"Segoe UI Variable Display", "Segoe UI", ui-rounded, system-ui, sans-serif';
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const MAX_COMPILED_CACHE = 4;
+  const MAX_COMPILED_CACHE = 32;
   const compiledRunnerCache = new Map();
 
   function getCompiledRunner(keys, source) {
@@ -461,6 +461,15 @@
     let explicitRelevance = null;
     const activeTimers = [];
     const createdCanvases = [];
+    const abortController = typeof AbortController === "function" ? new AbortController() : null;
+    const externalSignal = options.signal || null;
+    const onExternalAbort = () => {
+      if (abortController && !abortController.signal.aborted) abortController.abort();
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
 
     function clearScheduledTimers() {
       for (let i = 0; i < activeTimers.length; i++) {
@@ -566,13 +575,32 @@
         return FileManager.local().read(filePath);
       }
       static fromPNG(img) {
+        if (img && img._canvas) {
+          const b64 = img._canvas.toDataURL("image/png").split(",")[1] || "";
+          return Data.fromBase64String(b64);
+        }
         if (!img || !img._dataURL) return new Data([]);
         const b64 = img._dataURL.split(",")[1] || "";
         return Data.fromBase64String(b64);
       }
-      static fromJPEG(img) {
+      static fromJPEG(img, quality = 0.85) {
+        if (img && img._canvas) {
+          const q = Math.max(0.05, Math.min(1, Number(quality) || 0.85));
+          const b64 = img._canvas.toDataURL("image/jpeg", q).split(",")[1] || "";
+          return Data.fromBase64String(b64);
+        }
         return Data.fromPNG(img);
       }
+    }
+
+    function detectImageMime(bytes) {
+      if (bytes && bytes.length >= 4) {
+        if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return "image/png";
+        if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return "image/jpeg";
+        if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "image/gif";
+        if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+      }
+      return "image/png";
     }
 
     // --- Image & SFSymbol ---
@@ -582,12 +610,24 @@
         this._svg = opts.svg || null;
         this._isSymbol = Boolean(opts.isSymbol);
         this._canvas = opts.canvas || null;
+        this._imgEl = opts.imgEl || null;
         this.size = opts.size instanceof Size ? opts.size : new Size(opts.width || 0, opts.height || 0);
+        if (!this._imgEl && this._dataURL && typeof window !== "undefined" && window.Image) {
+          const el = new window.Image();
+          el.src = this._dataURL;
+          this._imgEl = el;
+        }
+      }
+      _getDrawable() {
+        if (this._canvas) return this._canvas;
+        if (this._imgEl && this._imgEl.complete && this._imgEl.naturalWidth > 0) return this._imgEl;
+        return null;
       }
       static fromData(data) {
         if (!(data instanceof Data)) return null;
+        const mime = detectImageMime(data._bytes);
         const b64 = data.toBase64String();
-        return new ScriptImage({ dataURL: "data:image/png;base64," + b64 });
+        return new ScriptImage({ dataURL: `data:${mime};base64,${b64}` });
       }
       static fromFile(path) {
         return FileManager.local().readImage(path);
@@ -620,8 +660,14 @@
       applyHeavyWeight() { this._weight = 800; }
       applyBlackWeight() { this._weight = 900; }
       get image() {
+        let dataURL = null;
+        if (this._svg) {
+          const colored = this._svg.replace(/currentColor/g, "#ffffff");
+          dataURL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
+        }
         return new ScriptImage({
           svg: this._svg,
+          dataURL,
           isSymbol: true,
           width: this._fontSize,
           height: this._fontSize,
@@ -767,14 +813,20 @@
       }
       drawImageInRect(img, rect) {
         const ctx = this._ensureCtx();
-        if (img && img._canvas) {
-          ctx.drawImage(img._canvas, rect.x, rect.y, rect.width, rect.height);
+        const drawable = img && typeof img._getDrawable === "function" ? img._getDrawable() : (img && img._canvas);
+        if (drawable) {
+          ctx.drawImage(drawable, rect.x, rect.y, rect.width, rect.height);
         }
       }
       drawImageAtPoint(img, pt) {
         const ctx = this._ensureCtx();
-        if (img && img._canvas) {
-          ctx.drawImage(img._canvas, pt.x, pt.y, img.size.width || img._canvas.width, img.size.height || img._canvas.height);
+        const drawable = img && typeof img._getDrawable === "function" ? img._getDrawable() : (img && img._canvas);
+        if (drawable) {
+          const w = (img.size && img.size.width) || drawable.naturalWidth || drawable.width || 0;
+          const h = (img.size && img.size.height) || drawable.naturalHeight || drawable.height || 0;
+          if (w > 0 && h > 0) {
+            ctx.drawImage(drawable, pt.x, pt.y, w, h);
+          }
         }
       }
       getImage() {
@@ -835,26 +887,43 @@
         this._multipart = [];
       }
       addParameterToMultipart(name, value) {
-        this._multipart.push({ name, value: String(value ?? "") });
+        this._multipart.push({ name: String(name ?? ""), value: String(value ?? "") });
       }
-      addFileDataToMultipart(data, name, filename) {
-        this._multipart.push({ name, filename: filename || "file", data });
+      addFileDataToMultipart(data, name, filename, contentType = "") {
+        const b64 = data instanceof Data ? data.toBase64String() : Data.fromString(String(data ?? "")).toBase64String();
+        this._multipart.push({
+          name: String(name ?? "file"),
+          filename: filename || "file",
+          dataBase64: b64,
+          contentType: String(contentType || ""),
+        });
+      }
+      addImageToMultipart(img, name, filename = "image.png") {
+        this.addFileDataToMultipart(Data.fromPNG(img), name, filename, "image/png");
+      }
+      addFileToMultipart(filePath, name, filename = "") {
+        const data = FileManager.local().read(filePath);
+        const fn = filename || FileManager.local().fileName(filePath, true) || "file";
+        this.addFileDataToMultipart(data, name, fn);
       }
       async _send() {
         const headers = Object.assign({}, this.headers || {});
         let bodyStr = "";
         let bodyBase64 = "";
-        if (this.body instanceof Data) {
-          bodyBase64 = this.body.toBase64String();
-        } else if (typeof this.body === "string") {
-          bodyStr = this.body;
-        } else if (this.body && typeof this.body === "object") {
-          bodyStr = JSON.stringify(this.body);
-          if (!headers["Content-Type"] && !headers["content-type"]) {
-            headers["Content-Type"] = "application/json";
+        if (this._multipart.length === 0) {
+          if (this.body instanceof Data) {
+            bodyBase64 = this.body.toBase64String();
+          } else if (typeof this.body === "string") {
+            bodyStr = this.body;
+          } else if (this.body && typeof this.body === "object") {
+            bodyStr = JSON.stringify(this.body);
+            if (!headers["Content-Type"] && !headers["content-type"]) {
+              headers["Content-Type"] = "application/json";
+            }
           }
         }
-        const resp = await fetch("/api/proxy", {
+        const followRedirects = typeof this.onRedirect === "function" ? false : undefined;
+        const fetchOpts = {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -866,10 +935,15 @@
             headers,
             body: bodyStr,
             bodyBase64,
+            multipart: this._multipart.length > 0 ? this._multipart : undefined,
             timeoutSec: Number(this.timeoutInterval) || 30,
             allowInsecure: Boolean(this.allowInsecureRequest),
+            followRedirects,
           }),
-        });
+        };
+        if (abortController) fetchOpts.signal = abortController.signal;
+
+        const resp = await fetch("/api/proxy", fetchOpts);
         const res = await resp.json();
         if (!res.ok) {
           throw new Error(res.error || "Network request failed");
@@ -881,6 +955,12 @@
           headers: res.headers || {},
           cookies: [],
         };
+        if (typeof this.onRedirect === "function" && res.statusCode >= 300 && res.statusCode < 400) {
+          const nextReq = this.onRedirect(this);
+          if (nextReq && typeof nextReq._send === "function") {
+            return await nextReq._send();
+          }
+        }
         return res;
       }
       async load() {
@@ -899,13 +979,13 @@
         const res = await this._send();
         const mime = res.mimeType && res.mimeType.startsWith("image/") ? res.mimeType : "image/png";
         const dataURL = `data:${mime};base64,${res.bodyBase64 || ""}`;
-        const dims = await new Promise((resolve) => {
+        const loaded = await new Promise((resolve) => {
           const el = new window.Image();
-          el.onload = () => resolve({ w: el.naturalWidth, h: el.naturalHeight });
-          el.onerror = () => resolve({ w: 0, h: 0 });
+          el.onload = () => resolve({ el, w: el.naturalWidth, h: el.naturalHeight });
+          el.onerror = () => resolve({ el: null, w: 0, h: 0 });
           el.src = dataURL;
         });
-        return new ScriptImage({ dataURL, width: dims.w, height: dims.h });
+        return new ScriptImage({ dataURL, imgEl: loaded.el, width: loaded.w, height: loaded.h });
       }
     }
 
@@ -1158,11 +1238,88 @@
     };
 
     const Pasteboard = {
-      copy: (str) => { try { navigator.clipboard.writeText(String(str ?? "")); } catch (_) {} },
+      copy: (str) => {
+        const text = String(str ?? "");
+        try {
+          syncPostJSON("/api/clipboard", { op: "set", text });
+        } catch (_) {
+          try { navigator.clipboard.writeText(text); } catch (__) {}
+        }
+      },
       copyString: (str) => Pasteboard.copy(str),
-      paste: () => "",
-      pasteString: () => "",
+      paste: () => {
+        try {
+          const r = syncPostJSON("/api/clipboard", { op: "get" });
+          return r && r.ok ? String(r.text || "") : "";
+        } catch (_) {
+          return "";
+        }
+      },
+      pasteString: () => Pasteboard.paste(),
     };
+
+    class Notification {
+      constructor() {
+        this.identifier = "";
+        this.title = "";
+        this.subtitle = "";
+        this.body = "";
+        this.openURL = "";
+        this.threadIdentifier = "";
+        this.sound = null;
+        this.badge = null;
+        this.userInfo = {};
+        this.nextTriggerDate = null;
+        this._triggerAt = null;
+      }
+      setTriggerDate(date) {
+        if (date instanceof Date && !isNaN(date.getTime())) {
+          this._triggerAt = date.toISOString();
+          this.nextTriggerDate = date;
+        } else {
+          this._triggerAt = null;
+          this.nextTriggerDate = null;
+        }
+      }
+      async schedule() {
+        const res = syncPostJSON("/api/notification", {
+          op: "schedule",
+          id: this.identifier || "",
+          widgetId,
+          title: String(this.title || ""),
+          subtitle: String(this.subtitle || ""),
+          body: String(this.body || ""),
+          openUrl: String(this.openURL || ""),
+          triggerAt: this._triggerAt || "",
+        });
+        if (res && res.notification && res.notification.id) {
+          this.identifier = res.notification.id;
+        }
+      }
+      async remove() {
+        if (!this.identifier) return;
+        syncPostJSON("/api/notification", { op: "remove", id: this.identifier });
+      }
+      static async allPending() {
+        const res = syncPostJSON("/api/notification", { op: "allPending" });
+        const list = (res && res.notifications) || [];
+        return list.map((item) => {
+          const n = new Notification();
+          n.identifier = item.id || "";
+          n.title = item.title || "";
+          n.subtitle = item.subtitle || "";
+          n.body = item.body || "";
+          n.openURL = item.openUrl || "";
+          if (item.triggerAt) n.setTriggerDate(new Date(item.triggerAt));
+          return n;
+        });
+      }
+      static async removeAllPending() {
+        syncPostJSON("/api/notification", { op: "removeAllPending" });
+      }
+      static async allDelivered() { return []; }
+      static async removeAllDelivered() {}
+    }
 
     const Timer = {
       schedule: (intervalMs, repeats, fn) => {
@@ -1229,6 +1386,7 @@
         Script,
         Safari,
         Pasteboard,
+        Notification,
         Timer,
         importModule,
         log,
@@ -1271,6 +1429,12 @@
 
     function dispose() {
       clearScheduledTimers();
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+      if (abortController && !abortController.signal.aborted) {
+        abortController.abort();
+      }
       for (let i = 0; i < createdCanvases.length; i++) {
         const c = createdCanvases[i];
         if (c) {

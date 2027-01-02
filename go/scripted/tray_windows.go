@@ -15,6 +15,12 @@ const (
 	nifMessage = 0x00000001
 	nifIcon    = 0x00000002
 	nifTip     = 0x00000004
+	nifInfo    = 0x00000010
+
+	niifUser             = 0x00000004
+	niifRespectQuietTime = 0x00000080
+
+	ninBalloonUserClick = 0x0405
 
 	wmLButtonUp     = 0x0202
 	wmLButtonDblClk = 0x0203
@@ -27,6 +33,7 @@ const (
 	trayCmdToggleLock  = 1005
 	trayCmdExit        = 1006
 	trayCmdPeek        = 1007
+	trayCmdUpdate      = 1008
 	trayCmdProfileBase = 1100
 )
 
@@ -99,6 +106,21 @@ func (t *trayIcon) restore() bool {
 	return t.added
 }
 
+func (t *trayIcon) showNotification(title, body string) bool {
+	if !t.added || t.hwnd == 0 {
+		return false
+	}
+	nid := t.notifyData()
+	nid.uFlags |= nifInfo
+	copyUTF16(nid.szInfoTitle[:], title)
+	copyUTF16(nid.szInfo[:], body)
+	nid.dwInfoFlags = niifUser | niifRespectQuietTime
+	nid.hBalloonIcon = t.icon
+	r, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
+	runtime.KeepAlive(&nid)
+	return r != 0
+}
+
 func (t *trayIcon) remove() {
 	if !t.added || t.hwnd == 0 {
 		return
@@ -112,13 +134,17 @@ func (t *trayIcon) remove() {
 	t.added = false
 }
 
-func showTrayMenu(hwnd uintptr, allHidden, allLocked, peekActive bool, peekHotkey string, profiles []LayoutProfile, activeProfile string) uint32 {
+func showTrayMenu(hwnd uintptr, allHidden, allLocked, peekActive bool, peekHotkey string, profiles []LayoutProfile, activeProfile string, updateVersion string) uint32 {
 	menu, _, _ := procCreatePopupMenu.Call()
 	if menu == 0 {
 		return 0
 	}
 	defer procDestroyMenu.Call(menu)
 
+	if updateVersion != "" {
+		appendMenuItem(menu, mfString, trayCmdUpdate, "Update Available (v"+updateVersion+")...")
+		_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	}
 	appendMenuItem(menu, mfString, trayCmdOpen, "Open Scripted Manager")
 	appendMenuItem(menu, mfString, trayCmdAddWidget, "Add Widget...")
 	peekLabel := "Peek Widgets"

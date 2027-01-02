@@ -31,9 +31,13 @@ type winHost struct {
 	trayRestoreGen   uint64
 	tray             trayIcon
 
-	mgrHwnd     uintptr
-	mgrChromium *edge.Chromium
-	mgrVisible  bool
+	mgrHwnd           uintptr
+	mgrChromium       *edge.Chromium
+	mgrVisible        bool
+	mgrSuspended      bool
+	lastSystemDark    bool
+	lastNotifURL      string
+	lastNotifWidgetID string
 
 	widgets      map[string]*widgetWindow
 	curDesktopID string
@@ -135,6 +139,7 @@ func (h *winHost) Run(startMinimized bool) error {
 	defer h.tray.remove()
 
 	h.curDesktopID = getCurrentVirtualDesktopID()
+	h.lastSystemDark = isWindowsDarkMode()
 	stopVD := startVirtualDesktopWatcher(func(newDesktopID string) {
 		h.dispatchUI(func() {
 			h.onVirtualDesktopChanged(newDesktopID)
@@ -352,6 +357,8 @@ func (h *winHost) ensureManagerWindow(focusWidgetID string, openAdd bool) error 
 	navURL := h.server.ManagerURL()
 	if openAdd {
 		navURL += "&action=add"
+	} else if strings.HasPrefix(focusWidgetID, "tab:") {
+		navURL += "&tab=" + url.QueryEscape(strings.TrimPrefix(focusWidgetID, "tab:"))
 	} else if strings.HasPrefix(focusWidgetID, "script:") {
 		navURL += "&script=" + url.QueryEscape(strings.TrimPrefix(focusWidgetID, "script:"))
 	} else if focusWidgetID != "" {
@@ -446,11 +453,18 @@ func (h *winHost) ShowManager(focusWidgetID string, openAdd bool) {
 		}
 		_, _, _ = procSetForegroundWindow.Call(h.mgrHwnd)
 		if h.mgrChromium != nil {
+			if h.mgrSuspended {
+				resumeWebView(h.mgrChromium)
+				h.mgrSuspended = false
+			}
 			_ = h.mgrChromium.Show()
 			h.mgrChromium.Resize()
 			h.mgrChromium.Focus()
 			if openAdd {
 				h.mgrChromium.Eval("window.__scriptedOpenAdd && window.__scriptedOpenAdd();")
+			} else if strings.HasPrefix(focusWidgetID, "tab:") {
+				tabTarget := strings.TrimPrefix(focusWidgetID, "tab:")
+				h.mgrChromium.Eval(fmt.Sprintf("window.__scriptedSwitchTab && window.__scriptedSwitchTab(%q);", tabTarget))
 			} else if strings.HasPrefix(focusWidgetID, "script:") {
 				scriptTarget := strings.TrimPrefix(focusWidgetID, "script:")
 				h.mgrChromium.Eval(fmt.Sprintf("window.__scriptedFocusScript && window.__scriptedFocusScript(%q);", scriptTarget))
@@ -469,6 +483,10 @@ func (h *winHost) HideManager() {
 		h.mgrVisible = false
 		if h.mgrChromium != nil {
 			_ = h.mgrChromium.Hide()
+			if !h.mgrSuspended {
+				suspendWebView(h.mgrChromium)
+				h.mgrSuspended = true
+			}
 		}
 		_, _, _ = procShowWindow.Call(h.mgrHwnd, swHide)
 	})
@@ -628,6 +646,41 @@ func (h *winHost) SaveBackupFileDialog(defaultName string) (string, bool) {
 	return saveBackupFileDialog(h.mgrHwnd, defaultName)
 }
 
+func (h *winHost) ShowNotification(title, body, openURL, widgetID string) {
+	h.dispatchUI(func() {
+		h.lastNotifURL = strings.TrimSpace(openURL)
+		h.lastNotifWidgetID = widgetID
+		h.tray.showNotification(title, body)
+	})
+}
+
+func (h *winHost) reconcileWidgetsToMonitorsUI() {
+	monitors := enumMonitorWorkAreas()
+	if len(monitors) == 0 {
+		return
+	}
+	moved := 0
+	for id, ww := range h.widgets {
+		if ww.hwnd == 0 {
+			continue
+		}
+		r := RectI{X: ww.cfg.X, Y: ww.cfg.Y, W: ww.cfg.Width, H: ww.cfg.Height}
+		nx, ny, changed := clampRectToMonitors(r, monitors)
+		if changed {
+			ww.cfg.X = nx
+			ww.cfg.Y = ny
+			_, _, _ = procSetWindowPos.Call(ww.hwnd, 0, uintptr(nx), uintptr(ny), 0, 0, swpNoSize|swpNoZOrder|swpNoActivate)
+			go func(wid string, x, y, w, ht int) {
+				h.ctrl.OnWidgetGeometryChanged(wid, x, y, w, ht)
+			}(id, nx, ny, ww.cfg.Width, ww.cfg.Height)
+			moved++
+		}
+	}
+	if moved > 0 {
+		h.ctrl.AppendLog("", "system", "info", fmt.Sprintf("Display layout changed; moved %d off-screen widget(s) onto active monitor", moved))
+	}
+}
+
 func (h *winHost) OpenBackupFileDialog() (string, bool) {
 	return openBackupFileDialog(h.mgrHwnd)
 }
@@ -708,6 +761,7 @@ func (h *winHost) setPeekUI(active bool) {
 				continue
 			}
 			ww.peeked = true
+			ww.applyVisualStyle()
 			_, _, _ = procSetWindowPos.Call(ww.hwnd, hwndTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate|swpShowWindow)
 			ww.sendWebMessage("host:peek:on")
 		}
@@ -827,11 +881,28 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			switch lp {
 			case wmLButtonUp, wmLButtonDblClk:
 				h.ShowManager("", false)
+			case ninBalloonUserClick:
+				target := strings.TrimSpace(h.lastNotifURL)
+				wid := h.lastNotifWidgetID
+				h.lastNotifURL = ""
+				h.lastNotifWidgetID = ""
+				if isWidgetActionURL(target) {
+					go h.ctrl.HandleScriptedAction(wid, "", target)
+				} else if target != "" {
+					go func(u string) { _ = openURLWindows(u) }(target)
+				} else if wid != "" {
+					h.ShowManager(wid, false)
+				} else {
+					h.ShowManager("", false)
+				}
 			case wmRButtonUp:
 				cfg := h.ctrl.store.GetSettings()
 				profiles := h.ctrl.store.Profiles()
-				cmd := showTrayMenu(hwnd, cfg.AllWidgetsHidden, cfg.AllWidgetsLocked, h.peekActive.Load(), cfg.PeekHotkey, profiles, cfg.ActiveProfile)
+				updateVer := h.ctrl.LatestUpdateVersion()
+				cmd := showTrayMenu(hwnd, cfg.AllWidgetsHidden, cfg.AllWidgetsLocked, h.peekActive.Load(), cfg.PeekHotkey, profiles, cfg.ActiveProfile, updateVer)
 				switch {
+				case cmd == trayCmdUpdate:
+					h.ShowManager("tab:settings", false)
 				case cmd == trayCmdOpen:
 					h.ShowManager("", false)
 				case cmd == trayCmdAddWidget:
@@ -854,6 +925,34 @@ func msgWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 						}
 					}()
 				}
+			}
+			return 0
+
+		case wmDisplayChange:
+			go func() {
+				time.Sleep(400 * time.Millisecond)
+				h.dispatchUI(func() {
+					h.reconcileWidgetsToMonitorsUI()
+				})
+			}()
+			return 0
+
+		case wmSettingChange:
+			dark := isWindowsDarkMode()
+			if dark != h.lastSystemDark {
+				h.lastSystemDark = dark
+				theme := h.ctrl.store.GetSettings().Theme
+				h.applyThemeUI(theme)
+				msgStr := "host:theme:light"
+				if dark {
+					msgStr = "host:theme:dark"
+				}
+				for _, ww := range h.widgets {
+					if ww.hwnd != 0 && h.shouldShowWidgetOnCurrentDesktop(ww.cfg) {
+						ww.sendWebMessage(msgStr)
+					}
+				}
+				h.ctrl.broadcast(SSEEvent{Type: "state"})
 			}
 			return 0
 

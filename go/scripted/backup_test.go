@@ -102,3 +102,37 @@ func TestImportBackupRejectsTraversal(t *testing.T) {
 		t.Fatal("expected zip-slip traversal entry to be rejected")
 	}
 }
+
+func TestInspectBackupDetectsCommandActions(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.UpsertWidget(WidgetConfig{
+		Name:       "SSH Launcher",
+		ScriptName: "hello-scripted.js",
+		SizeFormat: "small",
+		ClickAction: ClickAction{
+			Type:    "command",
+			Command: "wt.exe",
+			Args:    "ssh user@host",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipBytes, err := ExportBackupBytes(st, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspect, err := InspectBackupZip(zipBytes)
+	if err != nil {
+		t.Fatalf("InspectBackupZip failed: %v", err)
+	}
+	if inspect.Widgets != 1 || len(inspect.CommandActions) != 1 {
+		t.Fatalf("expected 1 command action warning, got %+v", inspect)
+	}
+	if inspect.CommandActions[0].Command != "wt.exe" {
+		t.Fatalf("unexpected command action: %+v", inspect.CommandActions[0])
+	}
+}

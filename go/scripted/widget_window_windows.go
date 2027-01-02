@@ -24,8 +24,9 @@ const (
 	wMenuStackNext   = 2013
 	wMenuStackPrev   = 2014
 	wMenuStackPause  = 2015
-	wMenuRefreshCard = 2016
-	wMenuLockAsp     = 2004
+	wMenuRefreshCard  = 2016
+	wMenuClickThrough = 2017
+	wMenuLockAsp      = 2004
 	wMenuLockPos   = 2005
 	wMenuLayerDesk = 2006
 	wMenuLayerNorm = 2007
@@ -42,6 +43,7 @@ type widgetWindow struct {
 	chromium          *edge.Chromium
 	cfg               WidgetConfig
 	ready             bool
+	suspended         bool
 	surfaced          bool
 	peeked            bool
 	lastEffectiveLock bool
@@ -99,6 +101,55 @@ func postWebMessage(c *edge.Chromium, msg string) bool {
 	return int32(hrPost) >= 0
 }
 
+// iidICoreWebView2_3 = {A0D6DF20-3B92-416D-AA0C-437A9C727857}
+var iidICoreWebView2_3 = comGUID{0xA0D6DF20, 0x3B92, 0x416D, [8]byte{0xAA, 0x0C, 0x43, 0x7A, 0x9C, 0x72, 0x78, 0x57}}
+
+func queryWebView2_3(c *edge.Chromium) uintptr {
+	if c == nil {
+		return 0
+	}
+	ctrl := c.GetController()
+	if ctrl == nil {
+		return 0
+	}
+	ctrlPtr := unsafe.Pointer(ctrl)
+	ctrlVtbl := (*[26]uintptr)(unsafe.Pointer(*(*uintptr)(ctrlPtr)))
+	var wvPtr uintptr
+	hr, _, _ := syscall.SyscallN(ctrlVtbl[25], uintptr(ctrlPtr), uintptr(unsafe.Pointer(&wvPtr))) // GetCoreWebView2
+	if int32(hr) < 0 || wvPtr == 0 {
+		return 0
+	}
+	defer releaseCOM(unsafe.Pointer(wvPtr))
+
+	wvVtbl := (*[3]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wvPtr))))
+	var wv3 uintptr
+	hrQ, _, _ := syscall.SyscallN(wvVtbl[0], wvPtr, uintptr(unsafe.Pointer(&iidICoreWebView2_3)), uintptr(unsafe.Pointer(&wv3)))
+	if int32(hrQ) < 0 || wv3 == 0 {
+		return 0
+	}
+	return wv3
+}
+
+func suspendWebView(c *edge.Chromium) {
+	wv3 := queryWebView2_3(c)
+	if wv3 == 0 {
+		return
+	}
+	defer releaseCOM(unsafe.Pointer(wv3))
+	vtbl := (*[72]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wv3))))
+	_, _, _ = syscall.SyscallN(vtbl[68], wv3, 0) // ICoreWebView2_3::TrySuspend(NULL)
+}
+
+func resumeWebView(c *edge.Chromium) {
+	wv3 := queryWebView2_3(c)
+	if wv3 == 0 {
+		return
+	}
+	defer releaseCOM(unsafe.Pointer(wv3))
+	vtbl := (*[72]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wv3))))
+	_, _, _ = syscall.SyscallN(vtbl[69], wv3) // ICoreWebView2_3::Resume()
+}
+
 var (
 	widgetWndMap   = map[uintptr]*widgetWindow{}
 	widgetWndMu    sync.RWMutex
@@ -152,6 +203,10 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 	if !shouldShow {
 		if ww.chromium != nil {
 			_ = ww.chromium.Hide()
+			if !ww.suspended {
+				suspendWebView(ww.chromium)
+				ww.suspended = true
+			}
 		}
 		_, _, _ = procShowWindow.Call(ww.hwnd, swHide)
 		return
@@ -175,6 +230,10 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 	ww.applyVisualStyle()
 	_, _, _ = procShowWindow.Call(ww.hwnd, swShowNoActivate)
 	if ww.chromium != nil {
+		if ww.suspended {
+			resumeWebView(ww.chromium)
+			ww.suspended = false
+		}
 		_ = ww.chromium.Show()
 		ww.chromium.Resize()
 		effLocked := ww.isLocked()
@@ -187,7 +246,7 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 				ww.sendWebMessage("host:locked:0")
 			}
 		}
-		if lockChanged || prevCfg.Locked != w.Locked || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio || stackConfigChanged(prevCfg.Stack, w.Stack) {
+		if lockChanged || prevCfg.Locked != w.Locked || prevCfg.ClickThrough != w.ClickThrough || prevCfg.CornerStyle != w.CornerStyle || prevCfg.LockAspectRatio != w.LockAspectRatio || stackConfigChanged(prevCfg.Stack, w.Stack) {
 			ww.notifyConfigUpdated()
 		}
 		if ww.pendingRefresh {
@@ -314,6 +373,21 @@ func (ww *widgetWindow) applyVisualStyle() {
 	}
 	_, _, _ = procSetLayeredWindowAttributes.Call(ww.hwnd, 0, uintptr(alpha), lwaAlpha)
 
+	// Click-through (Ghost mode): disable temporarily during Widget Peek or Locate surfacing.
+	curEx := getWindowExStyle(ww.hwnd)
+	wantTransparent := ww.cfg.ClickThrough && !ww.peeked && !ww.surfaced
+	hasTransparent := (curEx & wsExTransparent) != 0
+	if wantTransparent != hasTransparent {
+		nextEx := curEx
+		if wantTransparent {
+			nextEx |= wsExTransparent
+		} else {
+			nextEx &^= wsExTransparent
+		}
+		setWindowExStyle(ww.hwnd, nextEx)
+		_, _, _ = procSetWindowPos.Call(ww.hwnd, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate|swpFrameChanged)
+	}
+
 	// Z-Order (skip restoring bottom/normal while surfaced via Locate or Widget Peek)
 	if !ww.surfaced && !ww.peeked {
 		switch ww.cfg.ZOrder {
@@ -391,7 +465,7 @@ func (ww *widgetWindow) destroy() {
 }
 
 func (ww *widgetWindow) sendWebMessage(msg string) {
-	if ww.chromium == nil {
+	if ww.chromium == nil || ww.suspended {
 		return
 	}
 	if !postWebMessage(ww.chromium, msg) {
@@ -573,6 +647,12 @@ func (ww *widgetWindow) showContextMenu() {
 	}
 	appendMenuItem(menu, lockFl, wMenuLockPos, "Lock Position && Size")
 
+	ghostFl := uintptr(mfString)
+	if cfg.ClickThrough {
+		ghostFl |= mfChecked
+	}
+	appendMenuItem(menu, ghostFl, wMenuClickThrough, "Click-Through (Ghost Mode)")
+
 	allDeskFl := uintptr(mfString)
 	if cfg.AllDesktops {
 		allDeskFl |= mfChecked
@@ -633,6 +713,9 @@ func (ww *widgetWindow) handleContextCommand(cmd uint32, cfg WidgetConfig) {
 		_, _ = ww.host.ctrl.UpsertWidget(cfg)
 	case cmd == wMenuLockPos:
 		cfg.Locked = !cfg.Locked
+		_, _ = ww.host.ctrl.UpsertWidget(cfg)
+	case cmd == wMenuClickThrough:
+		cfg.ClickThrough = !cfg.ClickThrough
 		_, _ = ww.host.ctrl.UpsertWidget(cfg)
 	case cmd == wMenuAllDesktops:
 		cfg.AllDesktops = !cfg.AllDesktops
@@ -768,6 +851,14 @@ func widgetWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			if ww.chromium != nil {
 				ww.chromium.Resize()
 			}
+			return 0
+
+		case wmDpiChanged:
+			ww.applyCornerRegion()
+			if ww.chromium != nil {
+				ww.chromium.Resize()
+			}
+			ww.sendWebMessage(fmt.Sprintf("host:dpi:%.3f", getWindowDPIScale(hwnd)))
 			return 0
 
 		case wmExitSizeMove:

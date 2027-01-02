@@ -119,6 +119,17 @@ $manifestObj = [ordered]@{
         "386" = $hashX86
     }
 }
+$notesPath = Join-Path $PSScriptRoot "release_notes.json"
+if (Test-Path $notesPath) {
+    try {
+        $notes = Get-Content -Path $notesPath -Raw | ConvertFrom-Json
+        if ($notes -and $notes.Count -gt 0) {
+            $manifestObj["releaseNotes"] = @($notes)
+        }
+    } catch {
+        Write-Host "  -> Skipping invalid release_notes.json: $($_.Exception.Message)" -ForegroundColor DarkGray
+    }
+}
 $manifestJson = ($manifestObj | ConvertTo-Json -Depth 4) -replace "`r?`n", "`r`n"
 $manifestPath = Join-Path $PSScriptRoot "version.json"
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`r`n", (New-Object System.Text.UTF8Encoding($false)))

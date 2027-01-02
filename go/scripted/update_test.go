@@ -165,3 +165,33 @@ func TestVerifyReaderSHA256AndManifestHash(t *testing.T) {
 		t.Fatalf("expected CanSelfUpdate=true and hash %q, got %+v", wantHex, res)
 	}
 }
+
+func TestReleaseNotesInManifest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"2.0.0","buildTime":"2027-01-01T00:00:00Z","commit":"abc1234","releaseNotes":["Added notifications","Fixed DrawContext"]}`))
+	}))
+	defer srv.Close()
+
+	origVer := appVersion
+	defer func() { appVersion = origVer }()
+	appVersion = "1.3.0"
+
+	res := checkForUpdatesWithURLs(srv.URL, "")
+	if len(res.ReleaseNotes) != 2 || res.ReleaseNotes[0] != "Added notifications" {
+		t.Fatalf("expected release notes parsed, got %+v", res.ReleaseNotes)
+	}
+}
+
+func TestBuildSelfUpdateScriptSafety(t *testing.T) {
+	script := buildSelfUpdateScript(1234, `C:\Program Files\Scripted\scripted.exe`, `C:\Program Files\Scripted\scripted.exe.update.tmp`, `C:\Program Files\Scripted\scripted.exe.old`, []string{"--minimized", "--data-dir", `C:\My Data`})
+	if !strings.Contains(script, "GEQ 45 goto cleanup") {
+		t.Fatalf("expected retry cap in self-update script:\n%s", script)
+	}
+	if !strings.Contains(script, `move /Y "C:\Program Files\Scripted\scripted.exe.old" "C:\Program Files\Scripted\scripted.exe"`) {
+		t.Fatalf("expected rollback move in self-update script:\n%s", script)
+	}
+	if !strings.Contains(script, `--minimized --data-dir "C:\My Data"`) {
+		t.Fatalf("expected preserved CLI args in self-update script:\n%s", script)
+	}
+}

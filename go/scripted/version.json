@@ -1,9 +1,20 @@
 {
-  "version": "1.2.2",
-  "buildTime": "2027-01-01T19:12:20Z",
-  "commit": "d80c821de8b7457947ea5eae79eaebee4ff0180c",
+  "version": "1.3.0",
+  "buildTime": "2027-01-02T03:46:05Z",
+  "commit": "9949cae2c85231e46cccba41891d1228efabb7ac",
   "sha256": {
-    "amd64": "194e506d9667b80e21a2eb1e3d85b7c876fe559337fb3602d54a0569d2ac6306",
-    "386": "f99d78fcb63961a53b875ae5e856cf686a6587392406d0f3d7d09c952e6f5808"
-  }
+    "amd64": "f91483fd6ce204bd9b3a01b3e771b82941650c1192c99c814c1cb29571a8f167",
+    "386": "933a263227c2048b6959168235cda73c3b708b54bb930c5a82c74149d18e11ab"
+  },
+  "releaseNotes": [
+    "Stale-while-error rendering with subtle warning badge and smart retry backoff",
+    "Fixed DrawContext.drawImage* for network, file, and SFSymbol images plus Request multipart and redirect control",
+    "Automatic scripts/ folder watcher for instant live reload when editing externally",
+    "Per-run script execution timeout with AbortController cleanup",
+    "Display, DPI, and Windows dark/light theme change handling plus Click-Through (Ghost) mode",
+    "Native Windows Notification API, Clipboard Pasteboard bridge, and passive daily update checks with tray badge",
+    "WebView2 TrySuspend memory savings when widgets or Manager are hidden",
+    "Manager upgrades: line numbers, find bar, error line jumping, preview parameter input, safe delete, Console filters, and Keychain UI",
+    "Self-updater CLI flag preservation, retry cap, automatic rollback, and backup command-action warnings"
+  ]
 }

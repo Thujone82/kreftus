@@ -131,3 +131,68 @@ func TestKeychainRoundTrip(t *testing.T) {
 		t.Fatal("expected api_key to be removed")
 	}
 }
+
+func TestKeychainListKeys(t *testing.T) {
+	ks := NewKeychainStore(filepath.Join(t.TempDir(), "keychain.json"))
+	_ = ks.Set("zebra", "1")
+	_ = ks.Set("alpha", "2")
+	_ = ks.Set("middle", "3")
+	keys := ks.ListKeys()
+	if len(keys) != 3 || keys[0] != "alpha" || keys[1] != "middle" || keys[2] != "zebra" {
+		t.Fatalf("expected sorted keys [alpha middle zebra], got %v", keys)
+	}
+}
+
+func TestExecuteProxyRequestMultipartAndNoRedirect(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/upload":
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			f, _, err := r.FormFile("file")
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			defer f.Close()
+			buf := make([]byte, 32)
+			n, _ := f.Read(buf)
+			_, _ = w.Write([]byte(r.FormValue("note") + ":" + string(buf[:n])))
+		case "/redirect":
+			http.Redirect(w, r, "/final", http.StatusFound)
+		case "/final":
+			_, _ = w.Write([]byte("landed"))
+		}
+	}))
+	defer ts.Close()
+
+	res := executeProxyRequest(ProxyRequestPayload{
+		URL:    ts.URL + "/upload",
+		Method: "POST",
+		Multipart: []ProxyMultipartPart{
+			{Name: "note", Value: "hello"},
+			{Name: "file", Filename: "test.txt", DataBase64: base64.StdEncoding.EncodeToString([]byte("world")), ContentType: "text/plain"},
+		},
+		TimeoutSec: 5,
+	})
+	if !res.OK || res.StatusCode != 200 {
+		t.Fatalf("multipart request failed: %+v", res)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(res.BodyBase64)
+	if string(raw) != "hello:world" {
+		t.Fatalf("expected hello:world, got %q", string(raw))
+	}
+
+	followFalse := false
+	redirRes := executeProxyRequest(ProxyRequestPayload{
+		URL:             ts.URL + "/redirect",
+		Method:          "GET",
+		FollowRedirects: &followFalse,
+		TimeoutSec:      5,
+	})
+	if !redirRes.OK || redirRes.StatusCode != http.StatusFound {
+		t.Fatalf("expected 302 when FollowRedirects=false, got %+v", redirRes)
+	}
+}

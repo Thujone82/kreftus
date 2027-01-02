@@ -31,7 +31,7 @@
         <button class="tab active" data-tab="widgets">Widgets <span class="badge" id="badge-widgets">0</span></button>
         <button class="tab" data-tab="scripts">Scripts <span class="badge" id="badge-scripts">0</span></button>
         <button class="tab" data-tab="console">Console <span class="badge" id="badge-logs">0</span></button>
-        <button class="tab" data-tab="settings">Settings</button>
+        <button class="tab" data-tab="settings">Settings <span class="tab-dot hidden" id="tab-settings-dot" title="Update available"></span></button>
       </nav>
 
       <div class="top-actions">
@@ -409,6 +409,10 @@
                     <span>Lock position &amp; size on desktop</span>
                   </label>
                   <label class="check-row">
+                    <input type="checkbox" id="f-click-through">
+                    <span>Click-through (Ghost mode) <small class="muted">(mouse clicks pass through except during Widget Peek)</small></span>
+                  </label>
+                  <label class="check-row">
                     <input type="checkbox" id="f-all-desktops">
                     <span>Show on all Virtual Desktops <small class="muted">(unchecked = stays only on its assigned Virtual Desktop)</small></span>
                   </label>
@@ -450,6 +454,7 @@
                 <span class="muted" id="s-dirty-flag"></span>
               </div>
               <div class="editor-header-actions">
+                <input type="text" id="s-preview-param" class="compact-param-input" placeholder="widgetParameter (optional)" title="Passed as args.widgetParameter in Test Preview">
                 <select id="s-preview-size" class="compact-select" title="Test Preview Size"></select>
                 <button type="button" class="btn" id="btn-s-test">Test Preview</button>
                 <button type="button" class="btn btn-primary" id="btn-s-save">Save (Ctrl+S)</button>
@@ -458,7 +463,18 @@
               </div>
             </div>
             <div class="script-workspace">
-              <textarea id="s-code" spellcheck="false" placeholder="// Write or paste a Scriptable widget script here..."></textarea>
+              <div class="find-bar hidden" id="s-find-bar">
+                <input type="text" id="s-find-input" placeholder="Find in script... (Enter = next, Shift+Enter = prev, Esc = close)">
+                <span class="find-count" id="s-find-count">0/0</span>
+                <button type="button" class="btn-mini" id="btn-find-prev" title="Previous match">↑</button>
+                <button type="button" class="btn-mini" id="btn-find-next" title="Next match">↓</button>
+                <button type="button" class="btn-mini" id="btn-find-close" title="Close find">✕</button>
+              </div>
+              <button type="button" class="preview-err-bar hidden" id="s-preview-err-bar" title="Click to jump to error line"></button>
+              <div class="code-editor-shell">
+                <div class="code-gutter" id="s-gutter" aria-hidden="true">1</div>
+                <textarea id="s-code" spellcheck="false" wrap="off" placeholder="// Write or paste a Scriptable widget script here..."></textarea>
+              </div>
               <div class="script-preview-drawer hidden" id="s-preview-drawer">
                 <div class="preview-resizer" id="s-preview-resizer" title="Drag to resize test preview"><span></span></div>
                 <div class="preview-bar">
@@ -489,8 +505,15 @@
                 <option value="error">Errors Only</option>
                 <option value="warn">Warnings &amp; Errors</option>
               </select>
+              <select id="log-source-filter" class="compact-select">
+                <option value="all">All Sources</option>
+              </select>
+              <input type="text" id="log-search" class="compact-param-input" placeholder="Search logs...">
             </div>
-            <button class="btn" id="btn-clear-logs">Clear Logs</button>
+            <div class="inline-row">
+              <button class="btn" id="btn-copy-logs">Copy Logs</button>
+              <button class="btn" id="btn-clear-logs">Clear Logs</button>
+            </div>
           </div>
           <div class="log-list" id="log-list"></div>
         </div>
@@ -507,7 +530,7 @@
             <div class="version-grid">
               <div class="version-cell">
                 <span class="version-lbl">Installed Version</span>
-                <strong class="version-val" id="upd-current-ver">v1.2.2</strong>
+                <strong class="version-val" id="upd-current-ver">v1.3.0</strong>
               </div>
               <div class="version-cell">
                 <span class="version-lbl">Build Info</span>
@@ -564,11 +587,15 @@
                 </div>
               </label>
               <div class="field">
-                <span>Widget Peek Behavior</span>
-                <div class="pill-metric">Press hotkey (or Esc) to toggle widgets above windows</div>
+                <span>Script Execution Timeout (sec)</span>
+                <input type="number" id="set-script-timeout" min="5" max="300" step="1" value="45">
               </div>
             </div>
             <div class="check-group">
+              <label class="check-row">
+                <input type="checkbox" id="set-auto-update">
+                <span>Automatically check for updates daily in the background</span>
+              </label>
               <label class="check-row">
                 <input type="checkbox" id="set-magnetic-snap">
                 <span>Magnetic alignment snap to sibling widgets &amp; monitor margins (hold Shift to bypass)</span>
@@ -592,6 +619,17 @@
               <button type="button" class="btn btn-primary" id="btn-save-profile">Save Current Layout</button>
             </div>
             <div class="profile-list" id="profile-list"></div>
+          </div>
+
+          <div class="settings-card">
+            <h3>Keychain Secrets (DPAPI Encrypted)</h3>
+            <p class="muted">Manage API tokens and secrets exposed to scripts via <code>Keychain.get(key)</code>. Values are encrypted per Windows user account and never shown in plain text after saving.</p>
+            <div class="inline-row">
+              <input type="text" id="kc-key" placeholder="Key name (e.g. api_token)">
+              <input type="password" id="kc-val" placeholder="Secret value">
+              <button type="button" class="btn btn-primary" id="btn-kc-save">Save Secret</button>
+            </div>
+            <div class="profile-list" id="keychain-list"></div>
           </div>
 
           <div class="settings-card">
@@ -628,6 +666,16 @@
       <div class="drop-overlay-icon">⬇</div>
       <div class="drop-overlay-title">Drop Scriptable <code>.js</code> Files to Import</div>
       <div class="drop-overlay-sub">Imported scripts will be added to your library and ready to place on the desktop</div>
+    </div>
+  </div>
+  <div class="app-modal hidden" id="app-modal" role="dialog" aria-modal="true">
+    <div class="app-modal-card">
+      <h3 id="modal-title">Confirm</h3>
+      <div class="app-modal-body" id="modal-body"></div>
+      <div class="inline-row" style="justify-content:flex-end;margin-top:12px;">
+        <button type="button" class="btn btn-ghost" id="btn-modal-cancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="btn-modal-confirm">Confirm</button>
+      </div>
     </div>
   </div>
   <div class="toast" id="toast"></div>

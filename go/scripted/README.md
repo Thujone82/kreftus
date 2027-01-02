@@ -18,8 +18,10 @@ Lightweight desktop widget host that brings iOS [Scriptable](https://docs.script
 
 2. **Borderless Desktop Widgets & Magnetic Alignment**
    - Chromeless, borderless rounded windows (`WS_POPUP | WS_EX_TOOLWINDOW`) hidden from the Taskbar and Alt+Tab switcher, isolated per Windows Virtual Desktop by default (with an option to pin across all desktops).
-   - **Drag to Move & Magnetic Snapping**: Grab anywhere on an unlocked widget to position it. When **Magnetic Alignment Snap** is enabled (default), dragged widgets snap within `12 px` to sibling widget edges, consistent `12 px` gutters, centers, and monitor work-area margins (`16 px`), falling back to `0 / 8 / 16 px` grid snapping. Hold `Shift` while dropping to bypass snapping.
+   - **Drag to Move & Magnetic Snapping**: Grab anywhere on an unlocked widget to position it. When **Magnetic Alignment Snap** is enabled (default), dragged widgets snap **live during drag** (`WM_MOVING`, cursor-anchored with zero drift and a cyan rim indicator) within `18 px` to sibling widget edges, consistent `12 px` gutters, centers, and monitor work-area margins (`16 px`), falling back to `0 / 8 / 16 px` grid snapping. Hold `Shift` while dragging to bypass snapping.
    - **Dynamic-Stretch Resize**: Drag any edge or corner to scale smoothly while preserving the widget's `config.widgetFamily`. Aspect ratio is locked by default; hold `Shift` while resizing (or toggle *Lock Aspect Ratio*) for free X/Y stretching.
+   - **Click-Through (Ghost Mode)**: Enable *Click-through (Ghost mode)* in the Widget Editor or right-click menu so desktop widgets let mouse clicks pass cleanly through to windows/desktop icons underneath. Ghost widgets automatically become clickable again while **Widget Peek** is active!
+   - **Display, DPI & Theme Awareness**: Automatically recovers widgets stranded off-screen when monitors are unplugged (`WM_DISPLAYCHANGE`), updates corner regions and scale on per-monitor DPI changes (`WM_DPICHANGED`), and re-renders `Color.dynamic(...)` widgets live when Windows switches Dark/Light mode.
    - **Window Layering**: Desktop (behind normal windows), Normal, or Always on Top, plus per-widget opacity and right-click context menu.
 
 3. **Smart Stacks (iOS-Style Multi-Script Widgets)**
@@ -109,18 +111,23 @@ Script.complete();
    - Because desktop widgets sit neatly behind open applications (`Desktop` layer), press **`Ctrl+Alt+W`** (configurable in Settings or clickable from the System Tray and Manager top bar) to float all widgets on your active Virtual Desktop above open windows.
    - Swipe Smart Stacks, click `scripted://` buttons, and check telemetry—then press the hotkey again or hit **`Esc`** to drop them cleanly back behind your apps.
 
-6. **High-Fidelity Scriptable Runtime**
-   - Full modern JS (V8 with top-level `await`), `ListWidget`, `WidgetStack`, `WidgetText` (with `minimumScaleFactor` fitting), `WidgetImage`, `WidgetDate` (live ticking), `WidgetSpacer`, `Color`, `LinearGradient`, `Font`, `Point`, `Size`, `Rect`, `DrawContext` & `Path` (HiDPI Canvas), built-in vector `SFSymbol` library, `DateFormatter`, `RelativeDateTimeFormatter`, `Device`, `config`, `args.widgetParameter`, `args.actionParameter`, `args.actionQuery`, `Script`, `importModule`, and console logging.
-   - **CORS-free `Request`** proxied through Go's `net/http`.
+6. **High-Fidelity Scriptable Runtime & Resilience**
+   - Full modern JS (V8 with top-level `await`), `ListWidget`, `WidgetStack`, `WidgetText` (with `minimumScaleFactor` fitting), `WidgetImage`, `WidgetDate` (live ticking), `WidgetSpacer`, `Color`, `LinearGradient`, `Font`, `Point`, `Size`, `Rect`, `DrawContext` & `Path` (HiDPI Canvas supporting network, file, and `SFSymbol` images), built-in vector `SFSymbol` library, `DateFormatter`, `RelativeDateTimeFormatter`, `Device`, `config`, `args.widgetParameter`, `args.actionParameter`, `args.actionQuery`, `Script`, `importModule`, and console logging.
+   - **Stale-While-Error & Execution Timeout**: Transient errors keep displaying the last good widget render with a subtle corner `!` retry badge and capped backoff (`15s → 45s → 2m`). Hung scripts are cleanly aborted by a configurable timeout (`45s` default).
+   - **Native Windows `Notification` & `Pasteboard` APIs**: Schedule immediate or delayed Windows tray/toast notifications (`title`, `subtitle`, `body`, `openURL`, `setTriggerDate()`, `schedule()`), and read/write the real Windows clipboard via `Pasteboard`.
+   - **CORS-free `Request` (with Multipart & Redirect Hooks)** proxied through Go's `net/http`.
+   - **Automatic Live Reload (`scripts/` Watcher)**: Editing `.js` files externally (or updating shared `importModule` helpers) automatically refreshes affected widgets and Smart Stack cards.
    - **Sandboxed Synchronous `FileManager`** (`local()` / `iCloud()`) persisted to disk.
-   - **DPAPI-encrypted `Keychain`** on Windows.
+   - **DPAPI-encrypted `Keychain`** on Windows (with a Keychain Secrets manager in Settings).
    - **Native Local Windows Telemetry (`System.metrics()`)**: live CPU %, physical RAM, system drive usage, 64-bit network RX/TX bandwidth & link speed, uptime, battery status, and rolling activity history — showcased out of the box in `hello-scripted.js`.
    - Supports all size formats: `small`, `medium`, `large`, `extraLarge`, `extraLargePortrait`, `accessoryRectangular`, `accessoryCircular`, and `accessoryInline`.
 
-7. **One-Click Self-Updater, Layout Profiles & Portable Backups**
-   - **SHA-256 Verified Self-Updater**: Check for updates in Settings and click **Install & Restart** when a newer release is published. Scripted verifies the binary's `SHA-256` hash against `version.json` before swapping `scripted.exe` and restarting cleanly.
+7. **One-Click Self-Updater, Memory Efficiency, Layout Profiles & Portable Backups**
+   - **Passive Update Checks & SHA-256 Verified Self-Updater**: Opt-in daily background check shows a Settings badge, tray **Update Available** item, and release notes in Settings. Self-updater verifies `SHA-256`, preserves CLI flags (`--data-dir`, `--minimized`), caps wait retries, and rolls back automatically if swapping `scripted.exe` fails.
+   - **Explorer-Restart Recovery & WebView2 `TrySuspend`**: Automatically re-registers the system tray icon on `TaskbarCreated` broadcasts, and suspends hidden WebView2 instances (inactive Virtual Desktops or hidden Manager) to minimize RAM usage.
+   - **Manager Power Tools**: Script editor line numbers, `Tab`/`Shift+Tab` indent, `Ctrl+F` find, `Ctrl+/` comment toggle, clickable preview error line jumping, preview `widgetParameter` input, safe script delete confirmation showing referencing widgets, Console source filter/search/copy, and Keychain management.
    - **Desktop Layout Profiles**: Save named desktop widget/stack arrangements (e.g., *Work*, *Gaming*, *Minimal*) and switch between them from Settings or directly from the **System Tray → Profiles** menu.
-   - **Portable `.zip` Backup & Restore**: Export/import all scripts, widgets, Smart Stacks, profiles, settings, and `FileManager` data in one zip archive (Keychain secrets are excluded by default so backups are safe to share).
+   - **Portable `.zip` Backup & Restore**: Export/import all scripts, widgets, Smart Stacks, profiles, settings, and `FileManager` data in one zip archive (Keychain excluded by default; warns before importing backups containing `command` click actions).
    - Stores data next to `scripted.exe` (falling back to `%APPDATA%\Scripted\` if the folder is read-only), with `--minimized` and `--data-dir <path>` CLI flags.
 
 ---

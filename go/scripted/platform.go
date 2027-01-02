@@ -72,4 +72,6 @@ type PlatformHost interface {
 	SaveBackupFileDialog(defaultName string) (string, bool)
 	// OpenBackupFileDialog prompts the user to select a .zip backup archive to restore.
 	OpenBackupFileDialog() (string, bool)
+	// ShowNotification displays a native OS toast/balloon notification associated with a widget or system event.
+	ShowNotification(title, body, openURL, widgetID string)
 }

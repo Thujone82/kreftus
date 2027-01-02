@@ -27,3 +27,11 @@ func unprotectSecret(cipher []byte) ([]byte, error) {
 	copy(out, cipher)
 	return out, nil
 }
+
+func getClipboardText() string {
+	return ""
+}
+
+func setClipboardText(text string) error {
+	return nil
+}

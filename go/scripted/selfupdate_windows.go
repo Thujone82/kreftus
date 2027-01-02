@@ -107,27 +107,7 @@ func performSelfUpdate(ctrl *AppController) (string, error) {
 	pid := os.Getpid()
 	batPath := filepath.Join(os.TempDir(), fmt.Sprintf("scripted-update-%d.cmd", pid))
 	oldPath := exePath + ".old"
-	script := fmt.Sprintf("@echo off\r\n"+
-		"setlocal\r\n"+
-		":waitloop\r\n"+
-		"tasklist /FI \"PID eq %d\" 2>NUL | find /I \" %d \" >NUL\r\n"+
-		"if %%errorlevel%%==0 (\r\n"+
-		"  timeout /T 1 /NOBREAK >NUL\r\n"+
-		"  goto waitloop\r\n"+
-		")\r\n"+
-		"if exist \"%s\" del /F /Q \"%s\" >NUL 2>&1\r\n"+
-		"move /Y \"%s\" \"%s\" >NUL 2>&1\r\n"+
-		"move /Y \"%s\" \"%s\" >NUL 2>&1\r\n"+
-		"if exist \"%s\" del /F /Q \"%s\" >NUL 2>&1\r\n"+
-		"start \"\" \"%s\"\r\n"+
-		"del /F /Q \"%%~f0\" >NUL 2>&1\r\n",
-		pid, pid,
-		oldPath, oldPath,
-		exePath, oldPath,
-		tmpPath, exePath,
-		oldPath, oldPath,
-		exePath,
-	)
+	script := buildSelfUpdateScript(pid, exePath, tmpPath, oldPath, os.Args[1:])
 
 	if err := os.WriteFile(batPath, []byte(script), 0o644); err != nil {
 		_ = os.Remove(tmpPath)
@@ -149,4 +129,57 @@ func performSelfUpdate(ctrl *AppController) (string, error) {
 		}
 	}()
 	return manifest.Version, nil
+}
+
+func quoteCmdArg(arg string) string {
+	if arg == "" {
+		return `""`
+	}
+	escaped := strings.ReplaceAll(arg, `"`, `""`)
+	if strings.ContainsAny(escaped, " \t&()<>^|") {
+		return `"` + escaped + `"`
+	}
+	return escaped
+}
+
+func buildSelfUpdateScript(pid int, exePath, tmpPath, oldPath string, args []string) string {
+	argLine := ""
+	if len(args) > 0 {
+		quoted := make([]string, 0, len(args))
+		for _, a := range args {
+			quoted = append(quoted, quoteCmdArg(a))
+		}
+		argLine = " " + strings.Join(quoted, " ")
+	}
+	return fmt.Sprintf("@echo off\r\n"+
+		"setlocal\r\n"+
+		"set /a tries=0\r\n"+
+		":waitloop\r\n"+
+		"set /a tries+=1\r\n"+
+		"if %%tries%% GEQ 45 goto cleanup\r\n"+
+		"tasklist /FI \"PID eq %d\" 2>NUL | find /I \" %d \" >NUL\r\n"+
+		"if %%errorlevel%%==0 (\r\n"+
+		"  timeout /T 1 /NOBREAK >NUL\r\n"+
+		"  goto waitloop\r\n"+
+		")\r\n"+
+		"if exist \"%s\" del /F /Q \"%s\" >NUL 2>&1\r\n"+
+		"move /Y \"%s\" \"%s\" >NUL 2>&1\r\n"+
+		"if errorlevel 1 goto cleanup\r\n"+
+		"move /Y \"%s\" \"%s\" >NUL 2>&1\r\n"+
+		"if errorlevel 1 (\r\n"+
+		"  move /Y \"%s\" \"%s\" >NUL 2>&1\r\n"+
+		"  goto cleanup\r\n"+
+		")\r\n"+
+		"if exist \"%s\" del /F /Q \"%s\" >NUL 2>&1\r\n"+
+		"start \"\" \"%s\"%s\r\n"+
+		":cleanup\r\n"+
+		"del /F /Q \"%%~f0\" >NUL 2>&1\r\n",
+		pid, pid,
+		oldPath, oldPath,
+		exePath, oldPath,
+		tmpPath, exePath,
+		oldPath, exePath,
+		oldPath, oldPath,
+		exePath, argLine,
+	)
 }

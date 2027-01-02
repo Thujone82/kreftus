@@ -21,14 +21,25 @@ type AppController struct {
 	keychain  *KeychainStore
 	scheduler *RefreshScheduler
 	sysmon    *SystemMonitor
+	notifs    *NotificationManager
 	host      PlatformHost
 
-	mu       sync.Mutex
-	statuses map[string]WidgetRuntimeStatus
-	logs     []LogEntry
+	stopWatcher       func()
+	stopUpdateLoop    chan struct{}
+	updateLoopStopped bool
 
-	sseMu    sync.Mutex
-	sseSubs  map[chan SSEEvent]struct{}
+	mu                sync.Mutex
+	statuses          map[string]WidgetRuntimeStatus
+	logs              []LogEntry
+	latestUpdate      *UpdateCheckResult
+	notifiedUpdateVer string
+	recentSaves       map[string]time.Time
+
+	pendingImportMu sync.Mutex
+	pendingImports  map[string][]byte
+
+	sseMu   sync.Mutex
+	sseSubs map[chan SSEEvent]struct{}
 }
 
 // SSEEvent is broadcast to connected Manager & Widget views for real-time updates.
@@ -39,12 +50,27 @@ type SSEEvent struct {
 
 func NewAppController(store *Store) *AppController {
 	c := &AppController{
-		store:    store,
-		keychain: NewKeychainStore(store.KeychainPath()),
-		sysmon:   NewSystemMonitor(),
-		statuses: make(map[string]WidgetRuntimeStatus),
-		sseSubs:  make(map[chan SSEEvent]struct{}),
+		store:          store,
+		keychain:       NewKeychainStore(store.KeychainPath()),
+		sysmon:         NewSystemMonitor(),
+		statuses:       make(map[string]WidgetRuntimeStatus),
+		recentSaves:    make(map[string]time.Time),
+		pendingImports: make(map[string][]byte),
+		sseSubs:        make(map[chan SSEEvent]struct{}),
 	}
+	c.notifs = NewNotificationManager(func(n ScriptNotification) {
+		title := strings.TrimSpace(n.Title)
+		if title == "" {
+			title = "Scripted"
+		}
+		if strings.TrimSpace(n.Subtitle) != "" {
+			title += " — " + strings.TrimSpace(n.Subtitle)
+		}
+		if c.host != nil {
+			c.host.ShowNotification(title, n.Body, n.OpenURL, n.WidgetID)
+		}
+		c.AppendLog(n.WidgetID, "", "info", fmt.Sprintf("Notification: %s — %s", title, n.Body))
+	})
 	c.scheduler = NewRefreshScheduler(func(key string) {
 		if wid, itemID, ok := strings.Cut(key, ":"); ok {
 			c.TriggerCardRefresh(wid, itemID)
@@ -62,11 +88,102 @@ func (c *AppController) SetHost(host PlatformHost) {
 func (c *AppController) Start() {
 	c.sysmon.Start()
 	c.scheduler.Start()
+	c.stopWatcher = startScriptsWatcher(c.store.ScriptsDir(), c.OnExternalScriptsChanged)
+	c.mu.Lock()
+	if c.stopUpdateLoop == nil {
+		c.stopUpdateLoop = make(chan struct{})
+		ch := c.stopUpdateLoop
+		c.updateLoopStopped = false
+		c.mu.Unlock()
+		go c.passiveUpdateLoop(ch)
+	} else {
+		c.mu.Unlock()
+	}
 }
 
 func (c *AppController) Stop() {
+	if c.stopWatcher != nil {
+		c.stopWatcher()
+		c.stopWatcher = nil
+	}
+	if c.notifs != nil {
+		c.notifs.Stop()
+	}
+	c.mu.Lock()
+	if c.stopUpdateLoop != nil && !c.updateLoopStopped {
+		c.updateLoopStopped = true
+		close(c.stopUpdateLoop)
+	}
+	c.mu.Unlock()
 	c.scheduler.Stop()
 	c.sysmon.Stop()
+}
+
+func (c *AppController) passiveUpdateLoop(stopCh chan struct{}) {
+	initTimer := time.NewTimer(45 * time.Second)
+	defer initTimer.Stop()
+	select {
+	case <-stopCh:
+		return
+	case <-initTimer.C:
+		if c.store.GetSettings().AutoCheckUpdates {
+			c.runPassiveUpdateCheck()
+		}
+	}
+
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+			if c.store.GetSettings().AutoCheckUpdates {
+				c.runPassiveUpdateCheck()
+			}
+		}
+	}
+}
+
+func (c *AppController) runPassiveUpdateCheck() {
+	res := c.RunUpdateCheck()
+	if res.Status != "update_available" || strings.TrimSpace(res.LatestVer) == "" {
+		return
+	}
+	c.mu.Lock()
+	alreadyNotified := c.notifiedUpdateVer == res.LatestVer
+	if !alreadyNotified {
+		c.notifiedUpdateVer = res.LatestVer
+	}
+	c.mu.Unlock()
+	if !alreadyNotified && c.notifs != nil {
+		c.notifs.Schedule(ScriptNotification{
+			Title:   "Scripted Update Available",
+			Body:    fmt.Sprintf("Version v%s is ready to install in Settings.", strings.TrimPrefix(res.LatestVer, "v")),
+			OpenURL: "scripted://settings",
+		})
+	}
+}
+
+// RunUpdateCheck executes an update check, caches the latest result, and notifies the Manager UI.
+func (c *AppController) RunUpdateCheck() UpdateCheckResult {
+	res := checkForUpdates("")
+	c.mu.Lock()
+	cp := res
+	c.latestUpdate = &cp
+	c.mu.Unlock()
+	c.broadcast(SSEEvent{Type: "state"})
+	return res
+}
+
+// LatestUpdateVersion returns the newer published version string if an update was detected, else "".
+func (c *AppController) LatestUpdateVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.latestUpdate != nil && c.latestUpdate.Status == "update_available" {
+		return strings.TrimPrefix(strings.TrimSpace(c.latestUpdate.LatestVer), "v")
+	}
+	return ""
 }
 
 // SubscribeSSE registers a listener for server-sent events.
@@ -116,6 +233,11 @@ func (c *AppController) Snapshot() AppSnapshot {
 	}
 	logs := make([]LogEntry, len(c.logs))
 	copy(logs, c.logs)
+	var updCopy *UpdateCheckResult
+	if c.latestUpdate != nil {
+		u := *c.latestUpdate
+		updCopy = &u
+	}
 	c.mu.Unlock()
 
 	sysDark := true
@@ -142,6 +264,7 @@ func (c *AppController) Snapshot() AppSnapshot {
 		BuildCommit:     buildCommit,
 		BuildTime:       buildTime,
 		BuildArch:       runtime.GOARCH,
+		UpdateInfo:      updCopy,
 	}
 }
 
@@ -511,12 +634,20 @@ func (c *AppController) ReportWidgetResult(id, itemID string, okRun bool, durati
 			for _, it := range w.Stack.Items {
 				if it.ID == itemID {
 					nextRefresh = ComputeNextCardRefresh(w, it, now, refreshAfter, cfg.DefaultRefreshSeconds)
+					if !okRun && nextRefresh != nil && nextRefresh.Sub(now) > 2*time.Minute {
+						capT := now.Add(2 * time.Minute)
+						nextRefresh = &capT
+					}
 					c.scheduler.Schedule(id+":"+itemID, nextRefresh)
 					break
 				}
 			}
 		} else {
 			nextRefresh = ComputeNextRefresh(w, now, refreshAfter, cfg.DefaultRefreshSeconds)
+			if !okRun && nextRefresh != nil && nextRefresh.Sub(now) > 2*time.Minute {
+				capT := now.Add(2 * time.Minute)
+				nextRefresh = &capT
+			}
 			c.scheduler.Schedule(id, nextRefresh)
 		}
 	}
@@ -717,6 +848,10 @@ func (c *AppController) HandleScriptedAction(widgetID, itemID, rawURL string) {
 	case "manager":
 		if c.host != nil {
 			c.host.ShowManager(widgetID, false)
+		}
+	case "settings":
+		if c.host != nil {
+			c.host.ShowManager("tab:settings", false)
 		}
 	case "peek/dismiss":
 		if c.host != nil && c.host.IsPeekActive() {
@@ -938,22 +1073,48 @@ func (c *AppController) ExportBackupToDialog(includeKeychain bool) (string, bool
 	return path, false, nil
 }
 
-// ImportBackupFromDialog prompts for a .zip backup and restores it.
-func (c *AppController) ImportBackupFromDialog() (BackupImportSummary, bool, error) {
-	var empty BackupImportSummary
+// InspectAndImportBackupFromDialog opens a backup .zip, checks for command click actions,
+// and either restores immediately or returns a confirmation token for user approval.
+func (c *AppController) InspectAndImportBackupFromDialog() (inspect BackupInspectResult, summary BackupImportSummary, confirmToken string, cancelled bool, needsConfirm bool, err error) {
 	if c.host == nil {
-		return empty, false, fmt.Errorf("host unavailable")
+		return inspect, summary, "", false, false, fmt.Errorf("host unavailable")
 	}
 	path, ok := c.host.OpenBackupFileDialog()
 	if !ok || path == "" {
-		return empty, true, nil
+		return inspect, summary, "", true, false, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return empty, false, err
+		return inspect, summary, "", false, false, err
 	}
-	summary, err := c.ImportBackupBytes(data)
-	return summary, false, err
+	inspect, err = InspectBackupZip(data)
+	if err != nil {
+		return inspect, summary, "", false, false, err
+	}
+	if len(inspect.CommandActions) > 0 {
+		token := newID()
+		c.pendingImportMu.Lock()
+		if len(c.pendingImports) >= 4 {
+			c.pendingImports = make(map[string][]byte)
+		}
+		c.pendingImports[token] = data
+		c.pendingImportMu.Unlock()
+		return inspect, summary, token, false, true, nil
+	}
+	summary, err = c.ImportBackupBytes(data)
+	return inspect, summary, "", false, false, err
+}
+
+// ConfirmPendingBackupImport completes a previously inspected backup restore after user confirmation.
+func (c *AppController) ConfirmPendingBackupImport(confirmToken string) (BackupImportSummary, error) {
+	c.pendingImportMu.Lock()
+	data, ok := c.pendingImports[confirmToken]
+	delete(c.pendingImports, confirmToken)
+	c.pendingImportMu.Unlock()
+	if !ok {
+		return BackupImportSummary{}, fmt.Errorf("pending backup import expired or not found")
+	}
+	return c.ImportBackupBytes(data)
 }
 
 // ImportBackupBytes validates and restores a .zip backup archive, then reconciles live state.
@@ -1029,19 +1190,78 @@ func (c *AppController) SaveScriptAndNotify(name, content string) (string, error
 	if err != nil {
 		return "", err
 	}
+	c.mu.Lock()
+	c.recentSaves[strings.ToLower(savedName)] = time.Now()
+	c.mu.Unlock()
+	c.refreshWidgetsForScripts([]string{savedName})
+	c.broadcast(SSEEvent{Type: "state"})
+	return savedName, nil
+}
+
+// OnExternalScriptsChanged reacts to edits made to scripts/ outside Scripted Manager.
+func (c *AppController) OnExternalScriptsChanged(changedNames []string) {
+	now := time.Now()
+	var external []string
+	c.mu.Lock()
+	for _, n := range changedNames {
+		key := strings.ToLower(filepath.Base(n))
+		if t, ok := c.recentSaves[key]; ok && now.Sub(t) < 1500*time.Millisecond {
+			continue
+		}
+		external = append(external, n)
+	}
+	c.mu.Unlock()
+	if len(external) == 0 {
+		return
+	}
+	c.refreshWidgetsForScripts(external)
+	c.AppendLog("", "system", "info", fmt.Sprintf("Reloaded script(s) changed on disk: %s", strings.Join(external, ", ")))
+	c.broadcast(SSEEvent{Type: "state"})
+}
+
+func (c *AppController) refreshWidgetsForScripts(names []string) {
+	changedSet := make(map[string]struct{}, len(names))
+	modBases := make([]string, 0, len(names))
+	for _, n := range names {
+		base := strings.ToLower(filepath.Base(n))
+		changedSet[base] = struct{}{}
+		modBases = append(modBases, strings.TrimSuffix(base, ".js"))
+	}
+
+	scriptCache := make(map[string]string)
+	importsChanged := func(scriptName string) bool {
+		low := strings.ToLower(filepath.Base(scriptName))
+		if _, direct := changedSet[low]; direct {
+			return true
+		}
+		src, ok := scriptCache[low]
+		if !ok {
+			src, _ = c.store.ReadScript(scriptName)
+			scriptCache[low] = src
+		}
+		if src == "" || !strings.Contains(src, "importModule") {
+			return false
+		}
+		lowSrc := strings.ToLower(src)
+		for _, mod := range modBases {
+			if mod != "" && strings.Contains(lowSrc, mod) {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, w := range c.store.Widgets() {
 		if w.IsStack() {
 			for _, it := range w.Stack.EnabledItems() {
-				if strings.EqualFold(filepath.Base(it.ScriptName), savedName) {
+				if importsChanged(it.ScriptName) {
 					c.TriggerCardRefresh(w.ID, it.ID)
 				}
 			}
-		} else if strings.EqualFold(filepath.Base(w.ScriptName), savedName) {
+		} else if importsChanged(w.ScriptName) {
 			c.TriggerRefresh(w.ID)
 		}
 	}
-	c.broadcast(SSEEvent{Type: "state"})
-	return savedName, nil
 }
 
 // ImportScriptsViaDialog opens the OS file picker and imports chosen .js scripts.

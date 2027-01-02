@@ -168,6 +168,33 @@ html, body {
   line-height: 1.35;
 }
 
+.sw-stale-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 42;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(251, 191, 36, 0.85);
+  background: rgba(120, 53, 15, 0.86);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.sw-stale-badge:hover {
+  background: rgba(180, 83, 9, 0.95);
+  transform: scale(1.08);
+}
+
 /* Resize layer */
 #resize-layer {
   position: fixed;

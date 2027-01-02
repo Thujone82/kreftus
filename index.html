@@ -681,13 +681,13 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>Scripted v1.2.2</h2>
+                            <h2>Scripted v1.3.0</h2>
                             <p class="project-intro">Lightweight Windows desktop app written in Go (zero console window, Edge WebView2) that brings iOS <a href="https://docs.scriptable.app/" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Scriptable</a> JavaScript widgets and Smart Stacks to your desktop.</p>
                             <ul class="project-details">
-                                <li><b>Smart Stacks:</b> Combine multiple scripts or parameterized cards into one widget with 60fps vertical/horizontal swiping, mouse wheel cycling, auto-hiding page dots, interval rotation, time-of-day windows, and script-driven <code>widget.relevance</code> priority alerts.</li>
-                                <li><b>Interactive <code>scriptable://</code> Actions &amp; Widget Peek:</b> Build cross-compatible live tabs, toggles, and refresh buttons via <code>Script.actionURL()</code> and <code>args.queryParameters</code>; press <code>Ctrl+Alt+W</code> anytime to float widgets above open apps.</li>
-                                <li><b>Magnetic Snap, Virtual Desktops &amp; Profiles:</b> Snap widget edges cleanly to neighbors and screen margins, isolate widgets per Virtual Desktop, switch saved <b>Desktop Profiles</b> from the tray, and export/import portable <code>.zip</code> backups.</li>
-                                <li><b>Scriptable Runtime &amp; Self-Updater:</b> Top-level <code>await</code>, <code>ListWidget</code>/<code>WidgetStack</code>, HiDPI Canvas, vector <code>SFSymbol</code> library, CORS-free <code>Request</code> proxy, <code>FileManager</code>, DPAPI <code>Keychain</code>, and SHA-256 verified one-click updates.</li>
+                                <li><b>Smart Stacks &amp; Live Reload:</b> Combine multiple scripts into one zero-flicker widget with 60fps swiping, time-of-day windows, <code>widget.relevance</code> alerts, stale-while-error recovery, and automatic <code>scripts/</code> folder live reload.</li>
+                                <li><b>Interactive <code>scriptable://</code> Actions &amp; Windows APIs:</b> Build cross-compatible tabs and buttons via <code>Script.actionURL()</code>; press <code>Ctrl+Alt+W</code> for Widget Peek; use native Windows <code>Notification</code>, <code>Pasteboard</code>, and <code>System.metrics()</code> APIs.</li>
+                                <li><b>Magnetic Snap, Ghost Mode &amp; Multi-Monitor:</b> Live cursor-anchored magnetic snapping, Click-Through (Ghost mode), per-Virtual-Desktop isolation, display unplug recovery, DPI/theme sync, WebView2 <code>TrySuspend</code>, and Explorer-restart tray recovery.</li>
+                                <li><b>Manager Tools, Profiles &amp; Self-Updater:</b> Line-numbered script editor with find &amp; error jump, Console filters, Keychain UI, Layout Profiles, portable <code>.zip</code> backups, and SHA-256 verified passive/one-click updates with rollback.</li>
                             </ul>
                             <p class="project-readme-link"><a href="./go/scripted/README.html" onclick="event.stopPropagation()">Full documentation (README)</a></p>
                         </div>

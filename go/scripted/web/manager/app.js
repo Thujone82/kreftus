@@ -90,6 +90,11 @@
       peekBtn.title = state.peekActive ? "Exit Widget Peek" : `Peek All Widgets (${hk})`;
     }
 
+    const updDot = $("tab-settings-dot");
+    if (updDot) {
+      updDot.classList.toggle("hidden", !(state.updateInfo && state.updateInfo.status === "update_available"));
+    }
+
     renderWidgetList();
     renderSizeGrid();
     populateScriptDropdown();
@@ -413,6 +418,7 @@
       opacity: (parseInt($("f-opacity").value, 10) || 100) / 100,
       lockAspectRatio: $("f-lock-aspect").checked,
       locked: $("f-locked").checked,
+      clickThrough: $("f-click-through").checked,
       allDesktops: $("f-all-desktops").checked,
       visible: $("f-visible").checked,
     });
@@ -504,6 +510,7 @@
 
     $("f-lock-aspect").checked = w.lockAspectRatio !== false;
     $("f-locked").checked = Boolean(w.locked);
+    $("f-click-through").checked = Boolean(w.clickThrough);
     $("f-all-desktops").checked = Boolean(w.allDesktops);
     $("f-visible").checked = w.visible !== false;
 
@@ -589,6 +596,49 @@
     }
   }
 
+  let editorErrorLine = 0;
+
+  function renderEditorGutter() {
+    const code = $("s-code");
+    const gutter = $("s-gutter");
+    if (!code || !gutter) return;
+    const count = Math.max(1, code.value.split("\n").length);
+    const lines = [];
+    for (let i = 1; i <= count; i++) {
+      if (i === editorErrorLine) {
+        lines.push(`<span class="gutter-err">${i}</span>`);
+      } else {
+        lines.push(String(i));
+      }
+    }
+    gutter.innerHTML = lines.join("\n");
+    gutter.scrollTop = code.scrollTop;
+  }
+
+  function clearPreviewErrorBanner() {
+    editorErrorLine = 0;
+    const bar = $("s-preview-err-bar");
+    if (bar) {
+      bar.classList.add("hidden");
+      bar.textContent = "";
+    }
+    renderEditorGutter();
+  }
+
+  function jumpEditorToLine(lineNum) {
+    const code = $("s-code");
+    if (!code || !lineNum || lineNum < 1) return;
+    const parts = code.value.split("\n");
+    const idx = Math.min(parts.length - 1, lineNum - 1);
+    let pos = 0;
+    for (let i = 0; i < idx; i++) pos += parts[i].length + 1;
+    code.focus();
+    code.setSelectionRange(pos, pos + parts[idx].length);
+    const lineH = 12.5 * 1.5;
+    code.scrollTop = Math.max(0, (idx - 3) * lineH);
+    $("s-gutter").scrollTop = code.scrollTop;
+  }
+
   async function loadScriptIntoEditor(name) {
     try {
       const res = await api(`/api/script?name=${encodeURIComponent(name)}`);
@@ -597,6 +647,8 @@
       $("s-code").value = res.content || "";
       scriptDirty = false;
       $("s-dirty-flag").textContent = "";
+      clearPreviewErrorBanner();
+      renderEditorGutter();
       renderScriptList();
     } catch (err) {
       showToast(`Unable to open script: ${err.message}`);
@@ -625,16 +677,39 @@
     }
   }
 
-  function renderLogs() {
+  function getFilteredLogs() {
     const filter = $("log-filter").value;
-    const container = $("log-list");
-    const logs = (state.logs || []).filter((l) => {
-      if (filter === "error") return l.level === "error";
-      if (filter === "warn") return l.level === "error" || l.level === "warn";
+    const srcFilter = $("log-source-filter") ? $("log-source-filter").value : "all";
+    const query = $("log-search") ? $("log-search").value.trim().toLowerCase() : "";
+    return (state.logs || []).filter((l) => {
+      if (filter === "error" && l.level !== "error") return false;
+      if (filter === "warn" && l.level !== "error" && l.level !== "warn") return false;
+      if (srcFilter !== "all" && String(l.source || "") !== srcFilter) return false;
+      if (query && !(`${l.source} ${l.level} ${l.message}`.toLowerCase().includes(query))) return false;
       return true;
     });
+  }
+
+  function renderLogs() {
+    const srcSel = $("log-source-filter");
+    if (srcSel) {
+      const prev = srcSel.value || "all";
+      const sources = new Set();
+      for (const l of state.logs || []) {
+        if (l.source) sources.add(String(l.source));
+      }
+      for (const w of state.widgets || []) {
+        if (w.name) sources.add(String(w.name));
+      }
+      const sorted = Array.from(sources).sort((a, b) => a.localeCompare(b));
+      srcSel.innerHTML = `<option value="all">All Sources</option>` + sorted.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+      if (sorted.includes(prev)) srcSel.value = prev;
+    }
+
+    const container = $("log-list");
+    const logs = getFilteredLogs();
     if (logs.length === 0) {
-      container.innerHTML = `<div class="muted" style="padding:24px;text-align:center;">No console logs yet.</div>`;
+      container.innerHTML = `<div class="muted" style="padding:24px;text-align:center;">No matching console logs.</div>`;
       return;
     }
     container.innerHTML = logs.map((l) => {
@@ -727,19 +802,136 @@
     }
   }
 
+  function applyUpdateResultUI(res, withToast) {
+    if (!res) return;
+    const pill = $("upd-pill");
+    const detail = $("upd-detail");
+    const dlBtn = $("btn-download-update");
+    const instBtn = $("btn-install-update");
+
+    if (res.downloadUrl) updateDownloadUrl = res.downloadUrl;
+    if (res.projectUrl) updateProjectUrl = res.projectUrl;
+
+    const latestSha = res.latestCommit ? res.latestCommit.slice(0, 7) : "";
+    const latestDt = fmtShortDate(res.latestDate);
+    const latestVer = res.latestVersion ? `v${String(res.latestVersion).replace(/^v/i, "")}` : "";
+    const latestPrimary = latestVer || latestSha;
+    if (latestPrimary) {
+      $("upd-latest-info").textContent = latestDt ? `${latestPrimary} · ${latestDt}` : latestPrimary;
+    }
+
+    const notesHTML = Array.isArray(res.releaseNotes) && res.releaseNotes.length > 0
+      ? `<ul class="modal-list" style="margin-top:6px;">${res.releaseNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>`
+      : "";
+
+    pill.className = `update-pill ${res.status || "error"}`;
+    if (res.status === "up_to_date") {
+      pill.textContent = "Up to date";
+      dlBtn.classList.add("hidden");
+      instBtn.classList.add("hidden");
+      if (res.latestMessage || notesHTML) {
+        detail.innerHTML = `${res.latestMessage ? esc(`Latest: ${res.latestMessage}`) : ""}${notesHTML}`;
+        detail.classList.remove("hidden");
+      }
+      if (withToast) showToast("Scripted is up to date");
+    } else if (res.status === "update_available") {
+      pill.textContent = "Update available";
+      dlBtn.classList.remove("hidden");
+      instBtn.classList.toggle("hidden", !res.canSelfUpdate);
+      const heading = latestVer && res.latestMessage
+        ? `New version ${latestVer} available: ${res.latestMessage}`
+        : latestVer
+        ? `New version ${latestVer} is available on kreft.us.`
+        : res.latestMessage
+        ? `New build available: ${res.latestMessage}`
+        : "A newer build is available on kreft.us.";
+      detail.innerHTML = esc(heading) + notesHTML;
+      detail.classList.remove("hidden");
+      if (withToast) showToast("Update available");
+    } else if (res.status === "dev") {
+      pill.textContent = "Dev build";
+      dlBtn.classList.remove("hidden");
+      instBtn.classList.add("hidden");
+      if (res.latestMessage || notesHTML) {
+        detail.innerHTML = esc(res.latestMessage ? `Development build · Latest published: ${res.latestMessage}` : "Development build") + notesHTML;
+        detail.classList.remove("hidden");
+      }
+    } else {
+      pill.textContent = "Check failed";
+      dlBtn.classList.add("hidden");
+      instBtn.classList.add("hidden");
+      detail.textContent = res.error || "Unable to reach update server.";
+      detail.classList.remove("hidden");
+    }
+  }
+
+  let modalConfirmFn = null;
+  function openModal({ title, bodyHTML, confirmLabel = "Confirm", confirmClass = "btn-danger", onConfirm }) {
+    $("modal-title").textContent = title || "Confirm";
+    $("modal-body").innerHTML = bodyHTML || "";
+    const btn = $("btn-modal-confirm");
+    btn.textContent = confirmLabel;
+    btn.className = `btn ${confirmClass}`;
+    modalConfirmFn = onConfirm || null;
+    $("app-modal").classList.remove("hidden");
+  }
+  function closeModal() {
+    $("app-modal").classList.add("hidden");
+    modalConfirmFn = null;
+  }
+
+  async function renderKeychainKeys() {
+    const list = $("keychain-list");
+    if (!list) return;
+    try {
+      const res = await api("/api/keychain/keys");
+      const keys = res.keys || [];
+      if (keys.length === 0) {
+        list.innerHTML = `<div class="muted" style="font-size:12px;">No secrets stored yet.</div>`;
+        return;
+      }
+      list.innerHTML = "";
+      for (const k of keys) {
+        const row = document.createElement("div");
+        row.className = "profile-row";
+        row.innerHTML = `
+          <div class="profile-meta"><strong><code>${esc(k)}</code></strong><span class="muted">encrypted</span></div>
+          <div class="inline-row">
+            <button type="button" class="btn-mini kc-edit" title="Replace value">Replace</button>
+            <button type="button" class="btn-mini kc-del" title="Delete key">✕</button>
+          </div>
+        `;
+        row.querySelector(".kc-edit").addEventListener("click", () => {
+          $("kc-key").value = k;
+          $("kc-val").value = "";
+          $("kc-val").focus();
+        });
+        row.querySelector(".kc-del").addEventListener("click", async () => {
+          await api("/api/keychain", { method: "POST", body: { op: "remove", key: k } });
+          showToast(`Removed Keychain key "${k}"`);
+          renderKeychainKeys();
+        });
+        list.appendChild(row);
+      }
+    } catch (_) {}
+  }
+
   function renderSettings() {
     const s = state.settings || {};
     $("set-theme").value = s.theme || "dark";
     $("set-snap").value = String(s.snapGrid || 0);
     $("set-magnetic-snap").checked = s.magneticSnap !== false;
+    $("set-auto-update").checked = s.autoCheckUpdates !== false;
+    $("set-script-timeout").value = String(s.scriptTimeoutSeconds || 45);
     syncPeekPresetUI(s.peekHotkey || "");
     $("set-autostart").checked = Boolean(s.startWithWindows);
     $("set-minimized").checked = Boolean(s.startMinimized);
     $("set-storage-dir").textContent = state.storageDir || "";
     renderProfiles();
+    renderKeychainKeys();
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.2.2"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.3.0"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);
@@ -747,6 +939,9 @@
     updateDownloadUrl = arch === "386"
       ? "https://kreft.us/go/scripted/bin/win/x86/scripted.exe"
       : "https://kreft.us/go/scripted/bin/win/x64/scripted.exe";
+    if (state.updateInfo) {
+      applyUpdateResultUI(state.updateInfo, false);
+    }
   }
 
   function esc(s) {
@@ -1008,6 +1203,174 @@
   $("s-code").addEventListener("input", () => {
     scriptDirty = true;
     $("s-dirty-flag").textContent = "Unsaved";
+    renderEditorGutter();
+  });
+
+  $("s-code").addEventListener("scroll", () => {
+    const g = $("s-gutter");
+    if (g) g.scrollTop = $("s-code").scrollTop;
+  });
+
+  $("s-code").addEventListener("keydown", (e) => {
+    const ta = $("s-code");
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+      if (!e.shiftKey && start === end) {
+        ta.value = val.slice(0, start) + "  " + val.slice(end);
+        ta.selectionStart = ta.selectionEnd = start + 2;
+      } else {
+        const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+        const block = val.slice(lineStart, end);
+        const lines = block.split("\n");
+        let deltaStart = 0;
+        let deltaEnd = 0;
+        const updated = lines.map((line, i) => {
+          if (e.shiftKey) {
+            if (line.startsWith("  ")) {
+              if (i === 0) deltaStart = -2;
+              deltaEnd -= 2;
+              return line.slice(2);
+            } else if (line.startsWith("\t") || line.startsWith(" ")) {
+              if (i === 0) deltaStart = -1;
+              deltaEnd -= 1;
+              return line.slice(1);
+            }
+            return line;
+          }
+          if (i === 0) deltaStart = 2;
+          deltaEnd += 2;
+          return "  " + line;
+        }).join("\n");
+        ta.value = val.slice(0, lineStart) + updated + val.slice(end);
+        ta.selectionStart = Math.max(lineStart, start + deltaStart);
+        ta.selectionEnd = Math.max(ta.selectionStart, end + deltaEnd);
+      }
+      scriptDirty = true;
+      $("s-dirty-flag").textContent = "Unsaved";
+      renderEditorGutter();
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
+      const start = ta.selectionStart;
+      const val = ta.value;
+      const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+      const curLine = val.slice(lineStart, start);
+      const indentMatch = curLine.match(/^(\s*)/);
+      const indent = indentMatch ? indentMatch[1] : "";
+      const extra = /\{\s*$/.test(curLine) ? "  " : "";
+      if (indent || extra) {
+        e.preventDefault();
+        const ins = "\n" + indent + extra;
+        ta.value = val.slice(0, start) + ins + val.slice(ta.selectionEnd);
+        ta.selectionStart = ta.selectionEnd = start + ins.length;
+        scriptDirty = true;
+        $("s-dirty-flag").textContent = "Unsaved";
+        renderEditorGutter();
+      }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const val = ta.value;
+      const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+      const lineEndIdx = val.indexOf("\n", end);
+      const blockEnd = lineEndIdx === -1 ? val.length : lineEndIdx;
+      const lines = val.slice(lineStart, blockEnd).split("\n");
+      const allCommented = lines.every((l) => /^\s*\/\//.test(l) || l.trim() === "");
+      const updated = lines.map((l) => {
+        if (allCommented) return l.replace(/^(\s*)\/\/\s?/, "$1");
+        return l.trim() === "" ? l : "// " + l;
+      }).join("\n");
+      ta.value = val.slice(0, lineStart) + updated + val.slice(blockEnd);
+      ta.selectionStart = lineStart;
+      ta.selectionEnd = lineStart + updated.length;
+      scriptDirty = true;
+      $("s-dirty-flag").textContent = "Unsaved";
+      renderEditorGutter();
+    }
+  });
+
+  // Inline Find Bar
+  let findMatches = [];
+  let findIdx = 0;
+  function updateFindMatches(jump) {
+    const q = $("s-find-input").value;
+    findMatches = [];
+    if (!q) {
+      $("s-find-count").textContent = "0/0";
+      return;
+    }
+    const hay = $("s-code").value.toLowerCase();
+    const needle = q.toLowerCase();
+    let pos = 0;
+    while ((pos = hay.indexOf(needle, pos)) !== -1) {
+      findMatches.push(pos);
+      pos += Math.max(1, needle.length);
+    }
+    if (findMatches.length === 0) {
+      $("s-find-count").textContent = "0/0";
+      return;
+    }
+    findIdx = ((findIdx % findMatches.length) + findMatches.length) % findMatches.length;
+    $("s-find-count").textContent = `${findIdx + 1}/${findMatches.length}`;
+    if (jump) {
+      const ta = $("s-code");
+      const idx = findMatches[findIdx];
+      ta.focus();
+      ta.setSelectionRange(idx, idx + q.length);
+      const lineNum = ta.value.slice(0, idx).split("\n").length;
+      const lineH = 12.5 * 1.5;
+      ta.scrollTop = Math.max(0, (lineNum - 4) * lineH);
+      $("s-gutter").scrollTop = ta.scrollTop;
+    }
+  }
+  function openFindBar() {
+    $("s-find-bar").classList.remove("hidden");
+    $("s-find-input").focus();
+    $("s-find-input").select();
+    updateFindMatches(false);
+  }
+  $("s-find-input").addEventListener("input", () => { findIdx = 0; updateFindMatches(false); });
+  $("s-find-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (findMatches.length > 0) {
+        findIdx += e.shiftKey ? -1 : 1;
+        updateFindMatches(true);
+      }
+    } else if (e.key === "Escape") {
+      $("s-find-bar").classList.add("hidden");
+      $("s-code").focus();
+    }
+  });
+  $("btn-find-next").addEventListener("click", () => { findIdx++; updateFindMatches(true); });
+  $("btn-find-prev").addEventListener("click", () => { findIdx--; updateFindMatches(true); });
+  $("btn-find-close").addEventListener("click", () => { $("s-find-bar").classList.add("hidden"); $("s-code").focus(); });
+
+  $("s-preview-err-bar").addEventListener("click", () => {
+    if (editorErrorLine > 0) jumpEditorToLine(editorErrorLine);
+  });
+
+  window.addEventListener("message", (event) => {
+    const d = event && event.data;
+    if (!d || activeTab !== "scripts") return;
+    if (d.type === "scriptedPreviewOK") {
+      clearPreviewErrorBanner();
+    } else if (d.type === "scriptedPreviewError") {
+      editorErrorLine = Number(d.line) || 0;
+      const bar = $("s-preview-err-bar");
+      if (bar) {
+        const prefix = editorErrorLine > 0 ? `Line ${editorErrorLine}: ` : "";
+        bar.textContent = `${prefix}${d.message || "Script error"}` + (editorErrorLine > 0 ? "  (click to jump)" : "");
+        bar.classList.remove("hidden");
+      }
+      renderEditorGutter();
+    }
   });
 
   $("btn-s-save").addEventListener("click", saveCurrentScript);
@@ -1093,16 +1456,19 @@
   $("btn-s-test").addEventListener("click", async () => {
     const saved = await saveCurrentScript();
     if (!saved) return;
+    clearPreviewErrorBanner();
     const size = $("s-preview-size").value || "medium";
+    const param = $("s-preview-param") ? $("s-preview-param").value : "";
     $("s-preview-drawer").classList.remove("hidden");
-    $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(saved)}&size=${encodeURIComponent(size)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
+    $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(saved)}&size=${encodeURIComponent(size)}&param=${encodeURIComponent(param)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
     requestAnimationFrame(() => updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), size));
   });
 
   $("s-preview-size").addEventListener("change", () => {
     if (!$("s-preview-drawer").classList.contains("hidden") && selectedScriptName) {
       const size = $("s-preview-size").value || "medium";
-      $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(selectedScriptName)}&size=${encodeURIComponent(size)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
+      const param = $("s-preview-param") ? $("s-preview-param").value : "";
+      $("script-preview-frame").src = `/widget/?preview=1&script=${encodeURIComponent(selectedScriptName)}&size=${encodeURIComponent(size)}&param=${encodeURIComponent(param)}&token=${encodeURIComponent(token)}&_=${Date.now()}`;
       updatePreviewScaleLabel($("script-preview-stage"), $("s-preview-meta"), size);
     }
   });
@@ -1126,20 +1492,86 @@
     if (saved) startAddWidget(saved);
   });
 
-  $("btn-s-delete").addEventListener("click", async () => {
+  $("btn-s-delete").addEventListener("click", () => {
     if (!selectedScriptName) return;
-    await api(`/api/script?name=${encodeURIComponent(selectedScriptName)}`, { method: "DELETE" });
-    selectedScriptName = "";
-    $("s-name").value = "";
-    $("s-code").value = "";
-    await fetchState();
-    showToast("Script deleted");
+    const targetName = selectedScriptName;
+    const refs = [];
+    for (const w of state.widgets || []) {
+      if (w.stack && Array.isArray(w.stack.items)) {
+        const hit = w.stack.items.some((it) => String(it.scriptName || "").toLowerCase() === targetName.toLowerCase());
+        if (hit) refs.push(`${w.name} (Smart Stack)`);
+      } else if (String(w.scriptName || "").toLowerCase() === targetName.toLowerCase()) {
+        refs.push(w.name);
+      }
+    }
+    const bodyHTML = refs.length > 0
+      ? `<p>Are you sure you want to delete <strong>${esc(targetName)}</strong>?</p><p>It is currently used by:</p><ul class="modal-list">${refs.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>`
+      : `<p>Are you sure you want to permanently delete <strong>${esc(targetName)}</strong>?</p>`;
+    openModal({
+      title: "Delete Script",
+      bodyHTML,
+      confirmLabel: "Delete Script",
+      confirmClass: "btn-danger",
+      onConfirm: async () => {
+        await api(`/api/script?name=${encodeURIComponent(targetName)}`, { method: "DELETE" });
+        selectedScriptName = "";
+        $("s-name").value = "";
+        $("s-code").value = "";
+        clearPreviewErrorBanner();
+        renderEditorGutter();
+        await fetchState();
+        showToast("Script deleted");
+      },
+    });
   });
 
   $("log-filter").addEventListener("change", renderLogs);
+  $("log-source-filter").addEventListener("change", renderLogs);
+  $("log-search").addEventListener("input", renderLogs);
+  $("btn-copy-logs").addEventListener("click", async () => {
+    const lines = getFilteredLogs().map((l) => `[${new Date(l.time).toISOString()}] [${String(l.level).toUpperCase()}] [${l.source}] ${l.message}`).join("\n");
+    if (!lines) {
+      showToast("No logs to copy");
+      return;
+    }
+    try {
+      await api("/api/clipboard", { method: "POST", body: { op: "set", text: lines } });
+      showToast("Logs copied to clipboard");
+    } catch (_) {
+      try { await navigator.clipboard.writeText(lines); showToast("Logs copied"); } catch (__) {}
+    }
+  });
   $("btn-clear-logs").addEventListener("click", async () => {
     await api("/api/logs/clear", { method: "POST" });
     await fetchState();
+  });
+
+  $("btn-modal-cancel").addEventListener("click", closeModal);
+  $("btn-modal-confirm").addEventListener("click", async () => {
+    const fn = modalConfirmFn;
+    closeModal();
+    if (typeof fn === "function") await fn();
+  });
+  $("app-modal").addEventListener("click", (e) => {
+    if (e.target === $("app-modal")) closeModal();
+  });
+
+  $("btn-kc-save").addEventListener("click", async () => {
+    const key = $("kc-key").value.trim();
+    const value = $("kc-val").value;
+    if (!key) {
+      showToast("Enter a Keychain key name");
+      return;
+    }
+    try {
+      await api("/api/keychain", { method: "POST", body: { op: "set", key, value } });
+      $("kc-key").value = "";
+      $("kc-val").value = "";
+      showToast(`Saved Keychain secret "${key}"`);
+      renderKeychainKeys();
+    } catch (err) {
+      showToast(`Keychain error: ${err.message}`);
+    }
   });
 
   $("set-peek-preset").addEventListener("change", () => {
@@ -1165,6 +1597,8 @@
       theme: $("set-theme").value,
       snapGrid: parseInt($("set-snap").value, 10) || 0,
       magneticSnap: $("set-magnetic-snap").checked,
+      autoCheckUpdates: $("set-auto-update").checked,
+      scriptTimeoutSeconds: Math.max(5, Math.min(300, parseInt($("set-script-timeout").value, 10) || 45)),
       peekHotkey: $("set-peek-hotkey").value.trim(),
       startWithWindows: $("set-autostart").checked,
       startMinimized: $("set-minimized").checked,
@@ -1222,7 +1656,30 @@
   $("btn-import-backup").addEventListener("click", async () => {
     try {
       const res = await api("/api/backup/import-dialog", { method: "POST" });
-      if (!res.cancelled && res.summary) {
+      if (res.cancelled) return;
+      if (res.needsConfirm && res.confirmToken) {
+        const cmds = (res.inspect && res.inspect.commandActions) || [];
+        const itemsHTML = cmds.map((c) => `<li><strong>${esc(c.widgetName)}${c.cardLabel ? " / " + esc(c.cardLabel) : ""}</strong>: ${esc(c.command)}${c.args ? " " + esc(c.args) : ""}</li>`).join("");
+        openModal({
+          title: "Confirm Backup Import (Command Actions)",
+          bodyHTML: `<p>This backup contains widget click actions that launch local commands on your PC:</p><ul class="modal-list">${itemsHTML}</ul><p style="margin-top:8px;">Only continue if you trust the source of this backup archive.</p>`,
+          confirmLabel: "Import Backup",
+          confirmClass: "btn-primary",
+          onConfirm: async () => {
+            try {
+              const done = await api("/api/backup/import-confirm", { method: "POST", body: { confirmToken: res.confirmToken } });
+              selectedWidgetId = null;
+              lastLoadedWidgetSnapshot = "";
+              await fetchState();
+              showToast(`Restored ${done.summary.scripts} script(s), ${done.summary.widgets} widget(s)`);
+            } catch (err) {
+              showToast(`Backup import failed: ${err.message}`);
+            }
+          },
+        });
+        return;
+      }
+      if (res.summary) {
         selectedWidgetId = null;
         lastLoadedWidgetSnapshot = "";
         await fetchState();
@@ -1250,57 +1707,10 @@
 
     try {
       const res = await api("/api/check-update", { method: "POST" });
-      if (res.downloadUrl) updateDownloadUrl = res.downloadUrl;
-      if (res.projectUrl) updateProjectUrl = res.projectUrl;
-
-      const latestSha = res.latestCommit ? res.latestCommit.slice(0, 7) : "";
-      const latestDt = fmtShortDate(res.latestDate);
-      const latestVer = res.latestVersion ? `v${String(res.latestVersion).replace(/^v/i, "")}` : "";
-      const latestPrimary = latestVer || latestSha;
-      if (latestPrimary) {
-        $("upd-latest-info").textContent = latestDt ? `${latestPrimary} · ${latestDt}` : latestPrimary;
-      }
-
-      pill.className = `update-pill ${res.status || "error"}`;
-      if (res.status === "up_to_date") {
-        pill.textContent = "Up to date";
-        dlBtn.classList.add("hidden");
-        instBtn.classList.add("hidden");
-        if (res.latestMessage) {
-          detail.textContent = `Latest: ${res.latestMessage}`;
-          detail.classList.remove("hidden");
-        }
-        showToast("Scripted is up to date");
-      } else if (res.status === "update_available") {
-        pill.textContent = "Update available";
-        dlBtn.classList.remove("hidden");
-        instBtn.classList.toggle("hidden", !res.canSelfUpdate);
-        if (latestVer && res.latestMessage) {
-          detail.textContent = `New version ${latestVer} available: ${res.latestMessage}`;
-        } else if (latestVer) {
-          detail.textContent = `New version ${latestVer} is available on kreft.us.`;
-        } else if (res.latestMessage) {
-          detail.textContent = `New build available: ${res.latestMessage}`;
-        } else {
-          detail.textContent = "A newer build is available on kreft.us.";
-        }
-        detail.classList.remove("hidden");
-        showToast("Update available");
-      } else if (res.status === "dev") {
-        pill.textContent = "Dev build";
-        dlBtn.classList.remove("hidden");
-        instBtn.classList.add("hidden");
-        if (res.latestMessage) {
-          detail.textContent = `Development build · Latest published: ${res.latestMessage}`;
-          detail.classList.remove("hidden");
-        }
-      } else {
-        pill.textContent = "Check failed";
-        dlBtn.classList.add("hidden");
-        instBtn.classList.add("hidden");
-        detail.textContent = res.error || "Unable to reach update server.";
-        detail.classList.remove("hidden");
-      }
+      state.updateInfo = res;
+      applyUpdateResultUI(res, true);
+      const updDot = $("tab-settings-dot");
+      if (updDot) updDot.classList.toggle("hidden", res.status !== "update_available");
     } catch (err) {
       pill.className = "update-pill error";
       pill.textContent = "Check failed";
@@ -1339,11 +1749,16 @@
     api("/api/open-url", { method: "POST", body: { url: updateProjectUrl } });
   });
 
-  // Ctrl+S shortcut in Script editor
+  // Ctrl+S / Ctrl+F shortcuts in Script editor
   window.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && activeTab === "scripts") {
       e.preventDefault();
       saveCurrentScript();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && activeTab === "scripts") {
+      e.preventDefault();
+      openFindBar();
+    } else if (e.key === "Escape" && !$("app-modal").classList.contains("hidden")) {
+      closeModal();
     }
   });
 
@@ -1407,6 +1822,11 @@
 
   // Native Win32 tray hooks
   window.__scriptedOpenAdd = () => startAddWidget();
+  window.__scriptedSwitchTab = (tab) => {
+    if (["widgets", "scripts", "console", "settings"].includes(tab)) {
+      switchTab(tab);
+    }
+  };
   window.__scriptedFocusWidget = (id) => {
     switchTab("widgets");
     isCreatingWidget = false;
@@ -1439,12 +1859,15 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const initAction = urlParams.get("action") || "";
+  const initTab = urlParams.get("tab") || "";
   const initWidget = urlParams.get("widget") || "";
   const initScript = urlParams.get("script");
 
   fetchState().then(() => {
     if (initAction === "add") {
       startAddWidget();
+    } else if (initTab) {
+      window.__scriptedSwitchTab(initTab);
     } else if (initScript !== null) {
       window.__scriptedFocusScript(initScript);
     } else if (initWidget) {

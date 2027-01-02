@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -43,15 +46,26 @@ var (
 	}
 )
 
+// ProxyMultipartPart describes a single multipart/form-data field or file uploaded via Scriptable's Request API.
+type ProxyMultipartPart struct {
+	Name        string `json:"name"`
+	Value       string `json:"value,omitempty"`
+	Filename    string `json:"filename,omitempty"`
+	DataBase64  string `json:"dataBase64,omitempty"`
+	ContentType string `json:"contentType,omitempty"`
+}
+
 // ProxyRequestPayload is sent by Scriptable's Request runtime to Go's HTTP proxy.
 type ProxyRequestPayload struct {
-	URL           string            `json:"url"`
-	Method        string            `json:"method"`
-	Headers       map[string]string `json:"headers"`
-	Body          string            `json:"body"`
-	BodyBase64    string            `json:"bodyBase64"`
-	TimeoutSec    float64           `json:"timeoutSec"`
-	AllowInsecure bool              `json:"allowInsecure"`
+	URL             string               `json:"url"`
+	Method          string               `json:"method"`
+	Headers         map[string]string    `json:"headers"`
+	Body            string               `json:"body"`
+	BodyBase64      string               `json:"bodyBase64"`
+	Multipart       []ProxyMultipartPart `json:"multipart,omitempty"`
+	TimeoutSec      float64              `json:"timeoutSec"`
+	AllowInsecure   bool                 `json:"allowInsecure"`
+	FollowRedirects *bool                `json:"followRedirects,omitempty"`
 }
 
 // ProxyResponsePayload is returned to Scriptable's Request runtime.
@@ -78,7 +92,56 @@ func executeProxyRequest(p ProxyRequestPayload) ProxyResponsePayload {
 	}
 
 	var bodyReader io.Reader
-	if p.BodyBase64 != "" {
+	multipartContentType := ""
+	if len(p.Multipart) > 0 {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for _, part := range p.Multipart {
+			if part.Filename != "" || part.DataBase64 != "" {
+				var raw []byte
+				if part.DataBase64 != "" {
+					b, err := base64.StdEncoding.DecodeString(part.DataBase64)
+					if err != nil {
+						return ProxyResponsePayload{OK: false, Error: fmt.Sprintf("invalid base64 multipart field %q: %v", part.Name, err)}
+					}
+					raw = b
+				} else {
+					raw = []byte(part.Value)
+				}
+				fname := part.Filename
+				if fname == "" {
+					fname = "file"
+				}
+				var pw io.Writer
+				var err error
+				if strings.TrimSpace(part.ContentType) != "" {
+					hdr := make(textproto.MIMEHeader)
+					escName := strings.NewReplacer("\\", "\\\\", `"`, `\"`).Replace(part.Name)
+					escFile := strings.NewReplacer("\\", "\\\\", `"`, `\"`).Replace(fname)
+					hdr.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escName, escFile))
+					hdr.Set("Content-Type", strings.TrimSpace(part.ContentType))
+					pw, err = mw.CreatePart(hdr)
+				} else {
+					pw, err = mw.CreateFormFile(part.Name, fname)
+				}
+				if err != nil {
+					return ProxyResponsePayload{OK: false, Error: err.Error()}
+				}
+				if _, err := pw.Write(raw); err != nil {
+					return ProxyResponsePayload{OK: false, Error: err.Error()}
+				}
+			} else {
+				if err := mw.WriteField(part.Name, part.Value); err != nil {
+					return ProxyResponsePayload{OK: false, Error: err.Error()}
+				}
+			}
+		}
+		if err := mw.Close(); err != nil {
+			return ProxyResponsePayload{OK: false, Error: err.Error()}
+		}
+		multipartContentType = mw.FormDataContentType()
+		bodyReader = &buf
+	} else if p.BodyBase64 != "" {
 		b, err := base64.StdEncoding.DecodeString(p.BodyBase64)
 		if err != nil {
 			return ProxyResponsePayload{OK: false, Error: fmt.Sprintf("invalid base64 body: %v", err)}
@@ -107,17 +170,29 @@ func executeProxyRequest(p ProxyRequestPayload) ProxyResponsePayload {
 		Timeout:   timeout,
 		Transport: transport,
 	}
+	if p.FollowRedirects != nil && !*p.FollowRedirects {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 
 	req, err := http.NewRequest(method, rawURL, bodyReader)
 	if err != nil {
 		return ProxyResponsePayload{OK: false, Error: err.Error()}
 	}
 	hasUA := false
+	hasCT := false
 	for k, v := range p.Headers {
 		if strings.EqualFold(k, "User-Agent") {
 			hasUA = true
 		}
+		if strings.EqualFold(k, "Content-Type") {
+			hasCT = true
+		}
 		req.Header.Set(k, v)
+	}
+	if multipartContentType != "" && !hasCT {
+		req.Header.Set("Content-Type", multipartContentType)
 	}
 	if !hasUA {
 		req.Header.Set("User-Agent", "Scripted/"+appVersion+" (Windows; Scriptable-Compatible)")
@@ -413,4 +488,16 @@ func (k *KeychainStore) Remove(key string) error {
 	defer k.mu.Unlock()
 	delete(k.data, key)
 	return writeJSONAtomic(k.path, k.data)
+}
+
+// ListKeys returns all stored Keychain key names sorted alphabetically.
+func (k *KeychainStore) ListKeys() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	keys := make([]string, 0, len(k.data))
+	for key := range k.data {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

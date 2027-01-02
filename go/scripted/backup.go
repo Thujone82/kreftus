@@ -31,6 +31,116 @@ type BackupImportSummary struct {
 	RestoredKeychain bool `json:"restoredKeychain"`
 }
 
+// BackupCommandWarning describes a widget or stack card click action that executes a local command.
+type BackupCommandWarning struct {
+	WidgetName string `json:"widgetName"`
+	CardLabel  string `json:"cardLabel,omitempty"`
+	Command    string `json:"command"`
+	Args       string `json:"args,omitempty"`
+}
+
+// BackupInspectResult summarizes the contents and potential command actions of a backup archive before restoring.
+type BackupInspectResult struct {
+	Scripts        int                    `json:"scripts"`
+	Widgets        int                    `json:"widgets"`
+	Profiles       int                    `json:"profiles"`
+	HasKeychain    bool                   `json:"hasKeychain"`
+	CommandActions []BackupCommandWarning `json:"commandActions,omitempty"`
+}
+
+func collectCommandWarnings(widgets []WidgetConfig, scopePrefix string, out *[]BackupCommandWarning) {
+	for _, w := range widgets {
+		wName := w.Name
+		if scopePrefix != "" {
+			wName = scopePrefix + " / " + w.Name
+		}
+		if w.ClickAction.Type == "command" && strings.TrimSpace(w.ClickAction.Command) != "" {
+			*out = append(*out, BackupCommandWarning{
+				WidgetName: wName,
+				Command:    strings.TrimSpace(w.ClickAction.Command),
+				Args:       strings.TrimSpace(w.ClickAction.Args),
+			})
+		}
+		if w.Stack != nil {
+			for _, it := range w.Stack.Items {
+				if it.ClickAction.Type == "command" && strings.TrimSpace(it.ClickAction.Command) != "" {
+					*out = append(*out, BackupCommandWarning{
+						WidgetName: wName,
+						CardLabel:  it.Label,
+						Command:    strings.TrimSpace(it.ClickAction.Command),
+						Args:       strings.TrimSpace(it.ClickAction.Args),
+					})
+				}
+			}
+		}
+	}
+}
+
+// InspectBackupZip validates a backup archive without modifying disk and reports any local command click actions.
+func InspectBackupZip(zipBytes []byte) (BackupInspectResult, error) {
+	var res BackupInspectResult
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return res, fmt.Errorf("invalid backup zip: %w", err)
+	}
+	foundRestorable := false
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		rawName := strings.ReplaceAll(f.Name, "\\", "/")
+		destRel, skip, ok := isAllowedBackupEntry(rawName)
+		if !ok {
+			return res, fmt.Errorf("unsafe or unsupported archive entry: %q", f.Name)
+		}
+		if skip {
+			continue
+		}
+		foundRestorable = true
+		if strings.HasPrefix(destRel, "scripts/") {
+			res.Scripts++
+			continue
+		}
+		if destRel == "keychain.json" {
+			res.HasKeychain = true
+			continue
+		}
+		if destRel == "widgets.json" || destRel == "profiles.json" {
+			rc, err := f.Open()
+			if err != nil {
+				return res, fmt.Errorf("read %q: %w", f.Name, err)
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, maxBackupEntryBytes+1))
+			_ = rc.Close()
+			if err != nil {
+				return res, fmt.Errorf("read %q: %w", f.Name, err)
+			}
+			if len(data) > maxBackupEntryBytes {
+				return res, fmt.Errorf("backup entry %q exceeds size limit", f.Name)
+			}
+			if destRel == "widgets.json" {
+				var widgets []WidgetConfig
+				if err := json.Unmarshal(data, &widgets); err == nil {
+					res.Widgets = len(widgets)
+					collectCommandWarnings(widgets, "", &res.CommandActions)
+				}
+			} else if destRel == "profiles.json" {
+				var profiles []LayoutProfile
+				if err := json.Unmarshal(data, &profiles); err == nil {
+					res.Profiles = len(profiles)
+					for _, p := range profiles {
+						collectCommandWarnings(p.Widgets, "Profile: "+p.Name, &res.CommandActions)
+					}
+				}
+			}
+		}
+	}
+	if !foundRestorable {
+		return res, fmt.Errorf("backup archive contains no restorable Scripted files")
+	}
+	return res, nil
+}
+
 // ExportBackupBytes packages widgets, settings, profiles, scripts, fs files, and optional keychain into an in-memory .zip archive.
 func ExportBackupBytes(st *Store, includeKeychain bool) ([]byte, error) {
 	var buf bytes.Buffer

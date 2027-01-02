@@ -104,6 +104,13 @@ func (s *Store) loadAll() {
 		s.settings.MagneticSnap = true
 		s.settings.PeekHotkeySet = true
 	}
+	if !s.settings.AutoCheckUpdatesSet {
+		s.settings.AutoCheckUpdates = true
+		s.settings.AutoCheckUpdatesSet = true
+	}
+	if s.settings.ScriptTimeoutSeconds <= 0 {
+		s.settings.ScriptTimeoutSeconds = 45
+	}
 	if s.settings.DefaultRefreshSeconds <= 0 {
 		s.settings.DefaultRefreshSeconds = 600
 	}
@@ -1023,6 +1030,14 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	}
 	if cfg.DefaultRefreshSeconds <= 0 {
 		cfg.DefaultRefreshSeconds = 600
+	}
+	cfg.AutoCheckUpdatesSet = true
+	if cfg.ScriptTimeoutSeconds <= 0 {
+		cfg.ScriptTimeoutSeconds = 45
+	} else if cfg.ScriptTimeoutSeconds < 5 {
+		cfg.ScriptTimeoutSeconds = 5
+	} else if cfg.ScriptTimeoutSeconds > 300 {
+		cfg.ScriptTimeoutSeconds = 300
 	}
 	cfg.PeekHotkeySet = true
 	if _, _, norm, ok := parseHotkeySpec(cfg.PeekHotkey); ok {

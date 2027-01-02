@@ -41,3 +41,32 @@ func TestComputeMagneticSnap(t *testing.T) {
 		t.Fatalf("expected snap to (2000, 381) with magX=true magY=true, got (%d, %d) mag=(%v, %v)", sx, sy, magX, magY)
 	}
 }
+
+func TestClampRectToMonitors(t *testing.T) {
+	primary := RectI{X: 0, Y: 0, W: 1920, H: 1040}
+	secondary := RectI{X: -1920, Y: 0, W: 1920, H: 1040}
+
+	// Already visible on primary -> untouched
+	x, y, changed := clampRectToMonitors(RectI{X: 100, Y: 100, W: 360, H: 169}, []RectI{primary})
+	if changed || x != 100 || y != 100 {
+		t.Fatalf("expected visible widget untouched, got (%d,%d) changed=%v", x, y, changed)
+	}
+
+	// Stranded far to the right after monitor unplug -> clamped onto primary right margin
+	ox, oy, changed2 := clampRectToMonitors(RectI{X: 2500, Y: 200, W: 360, H: 169}, []RectI{primary})
+	if !changed2 || ox != 1920-360-12 || oy != 200 {
+		t.Fatalf("expected clamp to (1548, 200), got (%d,%d) changed=%v", ox, oy, changed2)
+	}
+
+	// Multi-monitor negative coordinates: visible on secondary -> untouched
+	nx, ny, changed3 := clampRectToMonitors(RectI{X: -1500, Y: 120, W: 360, H: 169}, []RectI{primary, secondary})
+	if changed3 || nx != -1500 || ny != 120 {
+		t.Fatalf("expected secondary monitor widget untouched, got (%d,%d) changed=%v", nx, ny, changed3)
+	}
+
+	// Stranded far left of secondary -> clamped onto secondary left margin
+	lx, ly, changed4 := clampRectToMonitors(RectI{X: -2600, Y: 120, W: 360, H: 169}, []RectI{primary, secondary})
+	if !changed4 || lx != -1920+12 || ly != 120 {
+		t.Fatalf("expected clamp to (-1908, 120), got (%d,%d) changed=%v", lx, ly, changed4)
+	}
+}

@@ -165,7 +165,7 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		writeJSON(w, http.StatusOK, checkForUpdates(""))
+		writeJSON(w, http.StatusOK, s.ctrl.RunUpdateCheck())
 	}))
 
 	mux.HandleFunc("/api/install-update", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -286,12 +286,39 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		summary, cancelled, err := s.ctrl.ImportBackupFromDialog()
+		inspect, summary, confirmToken, cancelled, needsConfirm, err := s.ctrl.InspectAndImportBackupFromDialog()
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": !cancelled, "cancelled": cancelled, "summary": summary})
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":           !cancelled && !needsConfirm,
+			"cancelled":    cancelled,
+			"needsConfirm": needsConfirm,
+			"confirmToken": confirmToken,
+			"inspect":      inspect,
+			"summary":      summary,
+		})
+	}))
+
+	mux.HandleFunc("/api/backup/import-confirm", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			ConfirmToken string `json:"confirmToken"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		summary, err := s.ctrl.ConfirmPendingBackupImport(body.ConfirmToken)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "summary": summary})
 	}))
 
 	mux.HandleFunc("/api/backup/import", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
@@ -468,6 +495,14 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, executeFSOp(s.ctrl.store.FSRootDir(), req))
 	}))
 
+	mux.HandleFunc("/api/keychain/keys", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"keys": s.ctrl.keychain.ListKeys()})
+	}))
+
 	mux.HandleFunc("/api/keychain", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -497,6 +532,83 @@ func (s *LocalServer) registerRoutes(mux *http.ServeMux) {
 		case "remove":
 			_ = s.ctrl.keychain.Remove(req.Key)
 			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "unknown op"})
+		}
+	}))
+
+	mux.HandleFunc("/api/clipboard", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Op   string `json:"op"`
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		switch req.Op {
+		case "get":
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "text": getClipboardText()})
+		case "set":
+			if err := setClipboardText(req.Text); err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "unknown op"})
+		}
+	}))
+
+	mux.HandleFunc("/api/notification", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Op        string `json:"op"`
+			ID        string `json:"id"`
+			WidgetID  string `json:"widgetId"`
+			Title     string `json:"title"`
+			Subtitle  string `json:"subtitle"`
+			Body      string `json:"body"`
+			OpenURL   string `json:"openUrl"`
+			TriggerAt string `json:"triggerAt"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		switch req.Op {
+		case "schedule":
+			var trig *time.Time
+			if strings.TrimSpace(req.TriggerAt) != "" {
+				if t, err := time.Parse(time.RFC3339, req.TriggerAt); err == nil {
+					trig = &t
+				}
+			}
+			scheduled := s.ctrl.notifs.Schedule(ScriptNotification{
+				ID:        req.ID,
+				WidgetID:  req.WidgetID,
+				Title:     req.Title,
+				Subtitle:  req.Subtitle,
+				Body:      req.Body,
+				OpenURL:   req.OpenURL,
+				TriggerAt: trig,
+			})
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "notification": scheduled})
+		case "remove":
+			s.ctrl.notifs.Remove(req.ID)
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		case "removeAllPending":
+			s.ctrl.notifs.RemoveAllPending()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+		case "allPending":
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "notifications": s.ctrl.notifs.Pending()})
 		default:
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "unknown op"})
 		}

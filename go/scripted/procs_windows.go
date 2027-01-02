@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -28,6 +29,12 @@ var (
 	procMonitorFromWindow = user32.NewProc("MonitorFromWindow")
 	procMonitorFromPoint  = user32.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW   = user32.NewProc("GetMonitorInfoW")
+	procEnumDisplayMonitors = user32.NewProc("EnumDisplayMonitors")
+	procOpenClipboard     = user32.NewProc("OpenClipboard")
+	procCloseClipboard    = user32.NewProc("CloseClipboard")
+	procEmptyClipboard    = user32.NewProc("EmptyClipboard")
+	procGetClipboardData  = user32.NewProc("GetClipboardData")
+	procSetClipboardData  = user32.NewProc("SetClipboardData")
 	procGetWindowLongPtrW = user32.NewProc("GetWindowLongPtrW")
 	procSetWindowLongPtrW = user32.NewProc("SetWindowLongPtrW")
 	procGetWindowLongW    = user32.NewProc("GetWindowLongW")
@@ -43,6 +50,13 @@ var (
 	procWaitForMultipleObjects        = kernel32.NewProc("WaitForMultipleObjects")
 	procCloseHandle                   = kernel32.NewProc("CloseHandle")
 	procLocalFree                     = kernel32.NewProc("LocalFree")
+	procGlobalAlloc                   = kernel32.NewProc("GlobalAlloc")
+	procGlobalLock                    = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock                  = kernel32.NewProc("GlobalUnlock")
+	procGlobalFree                    = kernel32.NewProc("GlobalFree")
+	procFindFirstChangeNotificationW  = kernel32.NewProc("FindFirstChangeNotificationW")
+	procFindNextChangeNotification    = kernel32.NewProc("FindNextChangeNotification")
+	procFindCloseChangeNotification   = kernel32.NewProc("FindCloseChangeNotification")
 
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSetProcessDPIAware            = user32.NewProc("SetProcessDPIAware")
@@ -73,6 +87,7 @@ var (
 	procGetCursorPos                  = user32.NewProc("GetCursorPos")
 	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
 	procGetDpiForSystem               = user32.NewProc("GetDpiForSystem")
+	procGetDpiForWindow               = user32.NewProc("GetDpiForWindow")
 	procLoadImageW                    = user32.NewProc("LoadImageW")
 	procLoadIconW                     = user32.NewProc("LoadIconW")
 	procLoadCursorW                   = user32.NewProc("LoadCursorW")
@@ -118,10 +133,11 @@ const (
 	wsClipChildren     = 0x02000000
 	wsVisible          = 0x10000000
 
-	wsExTopmost    = 0x00000008
-	wsExToolWindow = 0x00000080
-	wsExLayered    = 0x00080000
-	wsExNoActivate = 0x08000000
+	wsExTopmost     = 0x00000008
+	wsExTransparent = 0x00000020
+	wsExToolWindow  = 0x00000080
+	wsExLayered     = 0x00080000
+	wsExNoActivate  = 0x08000000
 
 	wmDestroy           = 0x0002
 	wmMove              = 0x0003
@@ -129,9 +145,11 @@ const (
 	wmActivate          = 0x0006
 	wmClose             = 0x0010
 	wmQuit              = 0x0012
+	wmSettingChange     = 0x001A
 	wmGetMinMaxInfo     = 0x0024
 	wmWindowPosChanging = 0x0046
 	wmCopyGlobalData    = 0x0049
+	wmDisplayChange     = 0x007E
 	wmSetIcon           = 0x0080
 	wmNCLButtonDown     = 0x00A1
 	wmSizing            = 0x0214
@@ -140,6 +158,7 @@ const (
 	wmEnterSizeMove     = 0x0231
 	wmExitSizeMove      = 0x0232
 	wmDropFiles         = 0x0233
+	wmDpiChanged        = 0x02E0
 	wmHotKey            = 0x0312
 	wmUser              = 0x0400
 	wmApp               = 0x8000
@@ -193,11 +212,15 @@ const (
 	hwndTopmost   = ^uintptr(0) // -1
 	hwndNoTopmost = ^uintptr(1) // -2
 
-	swpNoSize     = 0x0001
-	swpNoMove     = 0x0002
-	swpNoZOrder   = 0x0004
-	swpNoActivate = 0x0010
-	swpShowWindow = 0x0040
+	swpNoSize       = 0x0001
+	swpNoMove       = 0x0002
+	swpNoZOrder     = 0x0004
+	swpNoActivate   = 0x0010
+	swpFrameChanged = 0x0020
+	swpShowWindow   = 0x0040
+
+	cfUnicodeText = 13
+	gmemMoveable  = 0x0002
 
 	lwaAlpha = 0x00000002
 
@@ -426,6 +449,68 @@ func getActiveMonitorWorkArea(refHwnd uintptr) (left, top, width, height int) {
 	sw, _, _ := procGetSystemMetrics.Call(smCxScreen)
 	sh, _, _ := procGetSystemMetrics.Call(smCyScreen)
 	return 0, 0, int(sw), int(sh)
+}
+
+var (
+	enumMonitorsMu     sync.Mutex
+	enumMonitorsCb     uintptr
+	enumMonitorsResult []RectI
+)
+
+func enumMonitorsProc(hMon, hdcMon, lprcMon, dwData uintptr) uintptr {
+	mi := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}
+	ok, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+	if ok != 0 {
+		w := int(mi.RcWork.Right - mi.RcWork.Left)
+		h := int(mi.RcWork.Bottom - mi.RcWork.Top)
+		if w > 0 && h > 0 {
+			enumMonitorsResult = append(enumMonitorsResult, RectI{
+				X: int(mi.RcWork.Left),
+				Y: int(mi.RcWork.Top),
+				W: w,
+				H: h,
+			})
+		}
+	}
+	return 1
+}
+
+// enumMonitorWorkAreas returns the work area rectangles for all connected displays.
+func enumMonitorWorkAreas() []RectI {
+	enumMonitorsMu.Lock()
+	defer enumMonitorsMu.Unlock()
+	if enumMonitorsCb == 0 {
+		enumMonitorsCb = syscall.NewCallback(enumMonitorsProc)
+	}
+	enumMonitorsResult = nil
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, enumMonitorsCb, 0)
+	if len(enumMonitorsResult) == 0 {
+		sw, _, _ := procGetSystemMetrics.Call(smCxScreen)
+		sh, _, _ := procGetSystemMetrics.Call(smCyScreen)
+		if sw > 0 && sh > 0 {
+			return []RectI{{X: 0, Y: 0, W: int(sw), H: int(sh)}}
+		}
+		return nil
+	}
+	out := make([]RectI, len(enumMonitorsResult))
+	copy(out, enumMonitorsResult)
+	return out
+}
+
+func getWindowDPIScale(hwnd uintptr) float64 {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+		if dpi > 0 {
+			return float64(dpi) / 96.0
+		}
+	}
+	if procGetDpiForSystem.Find() == nil {
+		dpi, _, _ := procGetDpiForSystem.Call()
+		if dpi > 0 {
+			return float64(dpi) / 96.0
+		}
+	}
+	return 1.0
 }
 
 type comGUID struct {

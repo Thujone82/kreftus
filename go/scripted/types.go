@@ -112,6 +112,7 @@ type WidgetConfig struct {
 	ZOrder          string       `json:"zOrder"`      // "desktop" | "normal" | "topmost"
 	DesktopID       string       `json:"desktopId"`   // Windows Virtual Desktop GUID (empty = active)
 	AllDesktops     bool         `json:"allDesktops"` // pin widget across all Virtual Desktops (default false)
+	ClickThrough    bool         `json:"clickThrough"` // pass mouse clicks through to desktop/windows behind (Ghost mode)
 	Opacity         float64      `json:"opacity"`     // 0.30..1.00
 	CornerStyle     string       `json:"cornerStyle"` // "auto" | "compact" | "square"
 	Stack           *StackConfig `json:"stack,omitempty"`
@@ -354,6 +355,9 @@ type Settings struct {
 	MagneticSnap          bool   `json:"magneticSnap"`          // snap edges to siblings & monitor margins
 	PeekHotkey            string `json:"peekHotkey"`            // global hotkey (e.g. "Ctrl+Alt+W", "" = disabled)
 	PeekHotkeySet         bool   `json:"peekHotkeySet,omitempty"`
+	AutoCheckUpdates      bool   `json:"autoCheckUpdates"`      // daily passive update check in background
+	AutoCheckUpdatesSet   bool   `json:"autoCheckUpdatesSet,omitempty"`
+	ScriptTimeoutSeconds  int    `json:"scriptTimeoutSeconds,omitempty"` // per-run script execution timeout (default 45s)
 	DefaultRefreshSeconds int    `json:"defaultRefreshSeconds"` // default 600
 	AllWidgetsHidden      bool   `json:"allWidgetsHidden"`
 	AllWidgetsLocked      bool   `json:"allWidgetsLocked"`
@@ -367,6 +371,9 @@ func DefaultSettings() Settings {
 		MagneticSnap:          true,
 		PeekHotkey:            "Ctrl+Alt+W",
 		PeekHotkeySet:         true,
+		AutoCheckUpdates:      true,
+		AutoCheckUpdatesSet:   true,
+		ScriptTimeoutSeconds:  45,
 		StartWithWindows:      false,
 		StartMinimized:        false,
 		SnapGrid:              0,
@@ -399,10 +406,11 @@ type AppSnapshot struct {
 	BuildCommit     string                         `json:"buildCommit"`
 	BuildTime       string                         `json:"buildTime"`
 	BuildArch       string                         `json:"buildArch"`
+	UpdateInfo      *UpdateCheckResult             `json:"updateInfo,omitempty"`
 }
 
 var (
-	appVersion  = "1.2.2"
+	appVersion  = "1.3.0"
 	buildCommit = "dev"
 	buildTime   = ""
 )

@@ -386,3 +386,68 @@ func unprotectSecret(cipher []byte) ([]byte, error) {
 	copy(res, unsafe.Slice(out.pbData, out.cbData))
 	return res, nil
 }
+
+// getClipboardText reads CF_UNICODETEXT from the Windows clipboard.
+func getClipboardText() string {
+	r, _, _ := procOpenClipboard.Call(0)
+	if r == 0 {
+		return ""
+	}
+	defer procCloseClipboard.Call()
+
+	hData, _, _ := procGetClipboardData.Call(cfUnicodeText)
+	if hData == 0 {
+		return ""
+	}
+	ptr, _, _ := procGlobalLock.Call(hData)
+	if ptr == 0 {
+		return ""
+	}
+	defer procGlobalUnlock.Call(hData)
+
+	// Read null-terminated UTF-16 string up to a generous 1M code units cap.
+	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), 1<<20)
+	n := 0
+	for n < len(u16) && u16[n] != 0 {
+		n++
+	}
+	return syscall.UTF16ToString(u16[:n])
+}
+
+// setClipboardText writes text as CF_UNICODETEXT to the Windows clipboard.
+func setClipboardText(text string) error {
+	u, err := syscall.UTF16FromString(text)
+	if err != nil {
+		return err
+	}
+	byteLen := uintptr(len(u) * 2)
+
+	r, _, err := procOpenClipboard.Call(0)
+	if r == 0 {
+		return fmt.Errorf("OpenClipboard failed: %w", err)
+	}
+	defer procCloseClipboard.Call()
+
+	_, _, _ = procEmptyClipboard.Call()
+
+	hMem, _, err := procGlobalAlloc.Call(gmemMoveable, byteLen)
+	if hMem == 0 {
+		return fmt.Errorf("GlobalAlloc failed: %w", err)
+	}
+	ptr, _, err := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("GlobalLock failed: %w", err)
+	}
+	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u))
+	copy(dst, u)
+	_, _, _ = procGlobalUnlock.Call(hMem)
+
+	setRes, _, err := procSetClipboardData.Call(cfUnicodeText, hMem)
+	if setRes == 0 {
+		// Windows only takes ownership if SetClipboardData succeeds.
+		_, _, _ = procGlobalFree.Call(hMem)
+		return fmt.Errorf("SetClipboardData failed: %w", err)
+	}
+	return nil
+}

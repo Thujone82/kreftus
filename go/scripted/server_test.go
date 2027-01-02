@@ -96,4 +96,26 @@ func TestLocalServerAuthAndState(t *testing.T) {
 	if payload.ScriptSource == "" || !payload.SysInfo.OK || payload.SysInfo.CPUCores <= 0 {
 		t.Fatalf("expected scriptSource and valid sysinfo in widget payload, got len=%d sysinfo=%+v", len(payload.ScriptSource), payload.SysInfo)
 	}
+
+	// Unauthenticated /api/keychain/keys must return 401
+	kcNoAuth, err := http.Get(srv.baseURL + "/api/keychain/keys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kcNoAuth.Body.Close()
+	if kcNoAuth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for /api/keychain/keys without token, got %d", kcNoAuth.StatusCode)
+	}
+
+	// Authenticated /api/keychain/keys returns list
+	kcReq, _ := http.NewRequest("GET", srv.baseURL+"/api/keychain/keys", nil)
+	kcReq.Header.Set("X-Scripted-Token", srv.Token())
+	kcResp, err := http.DefaultClient.Do(kcReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer kcResp.Body.Close()
+	if kcResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for /api/keychain/keys, got %d", kcResp.StatusCode)
+	}
 }

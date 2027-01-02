@@ -109,3 +109,81 @@ func computeMagneticSnapDetailed(moving RectI, others []RectI, workArea RectI, g
 	}
 	return outX, outY, magX, magY
 }
+
+// clampRectToMonitors checks whether r overlaps any monitor work area by a meaningful
+// visible area. If stranded off-screen (e.g. after undocking a monitor), it clamps r
+// onto the nearest monitor work area with a small margin.
+func clampRectToMonitors(r RectI, monitors []RectI) (int, int, bool) {
+	if len(monitors) == 0 {
+		return r.X, r.Y, false
+	}
+
+	minOverlapX := 40
+	if r.W > 0 && r.W < minOverlapX {
+		minOverlapX = r.W
+	}
+	minOverlapY := 40
+	if r.H > 0 && r.H < minOverlapY {
+		minOverlapY = r.H
+	}
+
+	for _, m := range monitors {
+		ovX := minInt(r.Right(), m.Right()) - maxInt(r.X, m.X)
+		ovY := minInt(r.Bottom(), m.Bottom()) - maxInt(r.Y, m.Y)
+		if ovX >= minOverlapX && ovY >= minOverlapY {
+			return r.X, r.Y, false
+		}
+	}
+
+	// Find nearest monitor by squared center distance.
+	cx, cy := r.CenterX(), r.CenterY()
+	best := monitors[0]
+	bestDist := int64(1<<62 - 1)
+	for _, m := range monitors {
+		dx := int64(cx - m.CenterX())
+		dy := int64(cy - m.CenterY())
+		dist := dx*dx + dy*dy
+		if dist < bestDist {
+			bestDist = dist
+			best = m
+		}
+	}
+
+	const margin = 12
+	nx, ny := r.X, r.Y
+	minX := best.X + margin
+	maxX := best.Right() - r.W - margin
+	if maxX < minX {
+		nx = best.X
+	} else if nx < minX {
+		nx = minX
+	} else if nx > maxX {
+		nx = maxX
+	}
+
+	minY := best.Y + margin
+	maxY := best.Bottom() - r.H - margin
+	if maxY < minY {
+		ny = best.Y
+	} else if ny < minY {
+		ny = minY
+	} else if ny > maxY {
+		ny = maxY
+	}
+
+	return nx, ny, nx != r.X || ny != r.Y
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

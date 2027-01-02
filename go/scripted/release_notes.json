@@ -1,0 +1,11 @@
+[
+  "Stale-while-error rendering with subtle warning badge and smart retry backoff",
+  "Fixed DrawContext.drawImage* for network, file, and SFSymbol images plus Request multipart and redirect control",
+  "Automatic scripts/ folder watcher for instant live reload when editing externally",
+  "Per-run script execution timeout with AbortController cleanup",
+  "Display, DPI, and Windows dark/light theme change handling plus Click-Through (Ghost) mode",
+  "Native Windows Notification API, Clipboard Pasteboard bridge, and passive daily update checks with tray badge",
+  "WebView2 TrySuspend memory savings when widgets or Manager are hidden",
+  "Manager upgrades: line numbers, find bar, error line jumping, preview parameter input, safe delete, Console filters, and Keychain UI",
+  "Self-updater CLI flag preservation, retry cap, automatic rollback, and backup command-action warnings"
+]
