@@ -531,7 +531,7 @@
       const c = document.createElement("canvas");
       c.width = src.naturalWidth || 32;
       c.height = src.naturalHeight || 32;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
+      const ctx = c.getContext("2d");
       ctx.drawImage(src, 0, 0);
       ctx.globalCompositeOperation = "source-in";
       ctx.fillStyle = cssColor;
@@ -632,6 +632,17 @@
         span.style.height = `${szH}px`;
         span.style.color = colorToCSS(node.tintColor) || "#f8fafc";
         wrap.appendChild(span);
+      } else if (img && img._canvas && !img._canvas._mounted && !img._canvas.parentNode && !node.tintColor) {
+        const cEl = img._canvas;
+        cEl._mounted = true;
+        if (w > 0) cEl.style.width = `${w}px`;
+        if (h > 0) cEl.style.height = `${h}px`;
+        if (w === 0 && h === 0) {
+          cEl.style.maxWidth = "100%";
+          cEl.style.maxHeight = "100%";
+        }
+        cEl.style.objectFit = node._contentMode === "fill" ? "cover" : "contain";
+        wrap.appendChild(cEl);
       } else if (img && img._dataURL) {
         const imgEl = document.createElement("img");
         imgEl.src = img._dataURL;
@@ -1338,6 +1349,8 @@
       applyScale();
 
       const cards = normalizeCardsFromPayload(payload);
+      delete payload.cards;
+      delete payload.scriptSource;
       rebuildCardPool(cards);
       startRotationScheduler();
 
@@ -1376,6 +1389,8 @@
         return;
       }
       const payload = await resp.json();
+      delete payload.cards;
+      delete payload.scriptSource;
       currentPayload = payload;
       const freshCards = normalizeCardsFromPayload(payload);
       const freshMatch = freshCards.find((c) => c.item && c.item.id === itemId);
@@ -1403,6 +1418,8 @@
         return;
       }
       const payload = await resp.json();
+      delete payload.cards;
+      delete payload.scriptSource;
       currentPayload = payload;
       isLocked = Boolean(payload.widget.locked) || Boolean(payload.settings && payload.settings.allWidgetsLocked);
       resizeLayer.classList.toggle("locked", isLocked);

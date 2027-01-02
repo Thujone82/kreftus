@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +53,9 @@ type winHost struct {
 	dispMu    sync.Mutex
 	dispatchQ []func()
 	quitting  bool
+
+	trimMu    sync.Mutex
+	trimTimer *time.Timer
 }
 
 var (
@@ -98,6 +102,7 @@ func runPlatform(startMinimized bool, customDataDir string) error {
 
 	wvDataDir := filepath.Join(os.Getenv("APPDATA"), "Scripted", "webview2")
 	_ = os.MkdirAll(wvDataDir, 0o755)
+	configureWebView2Environment()
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	tid, _, _ := procGetCurrentThreadID.Call()
@@ -127,6 +132,45 @@ func runPlatform(startMinimized bool, customDataDir string) error {
 	defer ctrl.Stop()
 
 	return host.Run(startMinimized)
+}
+
+func configureWebView2Environment() {
+	// Scripted only ever renders trusted first-party localhost UI/widgets (never untrusted third-party sites),
+	// so we consolidate all widget & Manager views into a single shared renderer process, fold utility/GPU
+	// services in-process, cap unnecessary disk caches (all UI assets are served from Go's in-memory embed.FS),
+	// and disable unused browser background subsystems.
+	flags := strings.Join([]string{
+		"--renderer-process-limit=1",
+		"--process-per-site",
+		"--disable-site-isolation-trials",
+		"--in-process-gpu",
+		"--enable-features=NetworkServiceInProcess,NetworkServiceInProcess2",
+		"--disable-features=StorageServiceOutOfProcess,AudioServiceOutOfProcess,SpareRendererForSitePerProcess,BackForwardCache,Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,CalculateNativeWinOcclusion,msSmartScreenProtection,msEdgeTower,msHubApps,RendererCodeIntegrity",
+		"--disable-gpu-shader-disk-cache",
+		"--gpu-program-cache-size-kb=512",
+		"--disk-cache-size=1048576",
+		"--media-cache-size=1048576",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-domain-reliability",
+		"--disable-breakpad",
+		"--disable-crash-reporter",
+		"--disable-extensions",
+		"--disable-speech-api",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--no-default-browser-check",
+		"--no-first-run",
+		"--no-pings",
+		"--js-flags=--optimize-for-size,--max-semi-space-size=2",
+	}, " ")
+	if existing := strings.TrimSpace(os.Getenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")); existing != "" {
+		if !strings.Contains(existing, "--renderer-process-limit") {
+			_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing+" "+flags)
+		}
+		return
+	}
+	_ = os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", flags)
 }
 
 func (h *winHost) Run(startMinimized bool) error {
@@ -173,6 +217,7 @@ func (h *winHost) Run(startMinimized bool) error {
 			h.createOrUpdateWidgetUI(w)
 		}
 	}
+	h.scheduleMemoryTrim(10 * time.Second)
 
 	h.messageLoop()
 	h.cleanupAll()
@@ -402,24 +447,66 @@ func (h *winHost) dispatchUI(fn func()) {
 }
 
 func (h *winHost) cleanupAll() {
+	h.trimMu.Lock()
+	if h.trimTimer != nil {
+		h.trimTimer.Stop()
+		h.trimTimer = nil
+	}
+	h.trimMu.Unlock()
+
 	h.unregisterPeekHotkeysUI()
 	for id, ww := range h.widgets {
 		ww.destroy()
 		delete(h.widgets, id)
 	}
+	h.destroyManagerUI(false)
+	if h.msgHwnd != 0 {
+		_, _, _ = procDestroyWindow.Call(h.msgHwnd)
+		h.msgHwnd = 0
+	}
+}
+
+func (h *winHost) destroyManagerUI(scheduleTrim bool) {
+	h.mgrVisible = false
+	h.mgrSuspended = false
 	if h.mgrChromium != nil {
 		_ = h.mgrChromium.Hide()
 		closeChromium(h.mgrChromium)
 		h.mgrChromium = nil
 	}
 	if h.mgrHwnd != 0 {
-		_, _, _ = procDestroyWindow.Call(h.mgrHwnd)
+		hwnd := h.mgrHwnd
 		h.mgrHwnd = 0
+		_, _, _ = procDestroyWindow.Call(hwnd)
 	}
-	if h.msgHwnd != 0 {
-		_, _, _ = procDestroyWindow.Call(h.msgHwnd)
-		h.msgHwnd = 0
+	if scheduleTrim {
+		h.scheduleMemoryTrim(1500 * time.Millisecond)
 	}
+}
+
+// scheduleMemoryTrim debounces a post-burst GC + idle-connection + cold-working-set trim.
+func (h *winHost) scheduleMemoryTrim(delay time.Duration) {
+	if delay <= 0 {
+		delay = time.Second
+	}
+	h.trimMu.Lock()
+	if h.trimTimer != nil {
+		h.trimTimer.Stop()
+	}
+	h.trimTimer = time.AfterFunc(delay, func() {
+		if h.quitting {
+			return
+		}
+		closeIdleProxyConnections()
+		runtime.GC()
+		debug.FreeOSMemory()
+		if procGetCurrentProcess.Find() == nil && procK32EmptyWorkingSet.Find() == nil {
+			if self, _, _ := procGetCurrentProcess.Call(); self != 0 {
+				_, _, _ = procK32EmptyWorkingSet.Call(self)
+			}
+		}
+	})
+	h.trimMu.Unlock()
 }
 
 func (h *winHost) Quit() {
@@ -477,18 +564,12 @@ func (h *winHost) ShowManager(focusWidgetID string, openAdd bool) {
 
 func (h *winHost) HideManager() {
 	h.dispatchUI(func() {
-		if h.mgrHwnd == 0 {
+		if h.mgrHwnd == 0 && h.mgrChromium == nil {
 			return
 		}
-		h.mgrVisible = false
-		if h.mgrChromium != nil {
-			_ = h.mgrChromium.Hide()
-			if !h.mgrSuspended {
-				suspendWebView(h.mgrChromium)
-				h.mgrSuspended = true
-			}
-		}
-		_, _, _ = procShowWindow.Call(h.mgrHwnd, swHide)
+		// Destroy the Manager WebView2 (and its embedded Preview iframe) when closed to the tray
+		// so zero Manager DOM/JS/SSE memory stays resident during background operation.
+		h.destroyManagerUI(true)
 	})
 }
 
@@ -984,7 +1065,12 @@ func mgrWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 			return 0
 		case wmSize:
 			if h.mgrChromium != nil {
-				h.mgrChromium.Resize()
+				if wp == 1 { // SIZE_MINIMIZED
+					setWebViewMemoryTarget(h.mgrChromium, true)
+				} else {
+					setWebViewMemoryTarget(h.mgrChromium, false)
+					h.mgrChromium.Resize()
+				}
 			}
 			return 0
 		case wmActivate:

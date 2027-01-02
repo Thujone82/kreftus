@@ -1,11 +1,8 @@
 [
-  "Stale-while-error rendering with subtle warning badge and smart retry backoff",
-  "Fixed DrawContext.drawImage* for network, file, and SFSymbol images plus Request multipart and redirect control",
-  "Automatic scripts/ folder watcher for instant live reload when editing externally",
-  "Per-run script execution timeout with AbortController cleanup",
-  "Display, DPI, and Windows dark/light theme change handling plus Click-Through (Ghost) mode",
-  "Native Windows Notification API, Clipboard Pasteboard bridge, and passive daily update checks with tray badge",
-  "WebView2 TrySuspend memory savings when widgets or Manager are hidden",
-  "Manager upgrades: line numbers, find bar, error line jumping, preview parameter input, safe delete, Console filters, and Keychain UI",
-  "Self-updater CLI flag preservation, retry cap, automatic rollback, and backup command-action warnings"
+  "Consolidated all desktop widgets into a single shared WebView2 renderer with in-process GPU and network services (~94% lower RAM footprint)",
+  "Enabled WebView2 ICoreWebView2_19 low-memory target mode across desktop widgets while keeping scripts and timers live",
+  "Full Manager WebView2 + Preview teardown on close to tray, immediate hidden-widget teardown, and 20s inactive Virtual Desktop hibernation",
+  "Fixed COM reference releases when closing WebView2 controllers and environments",
+  "Zero-copy DrawContext canvas DOM mounting, lazy PNG/SVG data-URL encoding, and on-demand compositor layers",
+  "Go heap & GC tuning, cached script library metadata, non-waking SystemMonitor snapshots, and post-burst working set reclamation"
 ]

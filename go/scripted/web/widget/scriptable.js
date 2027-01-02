@@ -6,11 +6,23 @@
   const MONO_FONT = '"Cascadia Mono", "Consolas", "SF Mono", ui-monospace, monospace';
   const ROUNDED_FONT = '"Segoe UI Variable Display", "Segoe UI", ui-rounded, system-ui, sans-serif';
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  const MAX_COMPILED_CACHE = 32;
+  const MAX_COMPILED_CACHE = 8;
   const compiledRunnerCache = new Map();
 
+  function hashSourceKey(keysLen, src) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    const n = src.length;
+    for (let i = 0; i < n; i++) {
+      const c = src.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193);
+      h2 = Math.imul(h2 + c, 0x85ebca6b) ^ (h2 >>> 13);
+    }
+    return `${keysLen}:${n}:${h1 >>> 0}:${h2 >>> 0}`;
+  }
+
   function getCompiledRunner(keys, source) {
-    const cacheKey = keys.join(",") + "\0" + source;
+    const cacheKey = hashSourceKey(keys.length, source);
     let fn = compiledRunnerCache.get(cacheKey);
     if (!fn) {
       fn = new AsyncFunction(...keys, source);
@@ -606,20 +618,42 @@
     // --- Image & SFSymbol ---
     class ScriptImage {
       constructor(opts = {}) {
-        this._dataURL = opts.dataURL || null;
+        this._rawDataURL = opts.dataURL || null;
         this._svg = opts.svg || null;
         this._isSymbol = Boolean(opts.isSymbol);
         this._canvas = opts.canvas || null;
         this._imgEl = opts.imgEl || null;
         this.size = opts.size instanceof Size ? opts.size : new Size(opts.width || 0, opts.height || 0);
+        // Only eagerly decode into an off-DOM Image for raw raster images without a backing canvas.
+        if (!this._imgEl && !this._canvas && !this._isSymbol && this._rawDataURL && typeof window !== "undefined" && window.Image) {
+          const el = new window.Image();
+          el.src = this._rawDataURL;
+          this._imgEl = el;
+        }
+      }
+      get _dataURL() {
+        if (this._rawDataURL) return this._rawDataURL;
+        if (this._canvas && this._canvas.width > 0 && this._canvas.height > 0) {
+          this._rawDataURL = this._canvas.toDataURL("image/png");
+          return this._rawDataURL;
+        }
+        if (this._isSymbol && this._svg) {
+          const colored = this._svg.replace(/currentColor/g, "#ffffff");
+          this._rawDataURL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
+          return this._rawDataURL;
+        }
+        return null;
+      }
+      set _dataURL(v) {
+        this._rawDataURL = v;
+      }
+      _getDrawable() {
+        if (this._canvas) return this._canvas;
         if (!this._imgEl && this._dataURL && typeof window !== "undefined" && window.Image) {
           const el = new window.Image();
           el.src = this._dataURL;
           this._imgEl = el;
         }
-      }
-      _getDrawable() {
-        if (this._canvas) return this._canvas;
         if (this._imgEl && this._imgEl.complete && this._imgEl.naturalWidth > 0) return this._imgEl;
         return null;
       }
@@ -660,14 +694,8 @@
       applyHeavyWeight() { this._weight = 800; }
       applyBlackWeight() { this._weight = 900; }
       get image() {
-        let dataURL = null;
-        if (this._svg) {
-          const colored = this._svg.replace(/currentColor/g, "#ffffff");
-          dataURL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(colored);
-        }
         return new ScriptImage({
           svg: this._svg,
-          dataURL,
           isSymbol: true,
           width: this._fontSize,
           height: this._fontSize,
@@ -711,7 +739,7 @@
         canvas.width = Math.round(w * scale);
         canvas.height = Math.round(h * scale);
         createdCanvases.push(canvas);
-        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        const ctx = canvas.getContext("2d");
         ctx.scale(scale, scale);
         if (this._opaque) {
           ctx.fillStyle = "#ffffff";
@@ -832,7 +860,6 @@
       getImage() {
         this._ensureCtx();
         return new ScriptImage({
-          dataURL: this._canvas.toDataURL("image/png"),
           canvas: this._canvas,
           width: this._size.width,
           height: this._size.height,
@@ -1437,7 +1464,7 @@
       }
       for (let i = 0; i < createdCanvases.length; i++) {
         const c = createdCanvases[i];
-        if (c) {
+        if (c && !c._mounted) {
           c.width = 0;
           c.height = 0;
         }

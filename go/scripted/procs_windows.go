@@ -43,6 +43,8 @@ var (
 	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
 	procGetCurrentThreadID            = kernel32.NewProc("GetCurrentThreadId")
 	procGetCurrentProcessID           = kernel32.NewProc("GetCurrentProcessId")
+	procGetCurrentProcess             = kernel32.NewProc("GetCurrentProcess")
+	procK32EmptyWorkingSet            = kernel32.NewProc("K32EmptyWorkingSet")
 	procProcessIdToSessionId          = kernel32.NewProc("ProcessIdToSessionId")
 	procCreateMutexW                  = kernel32.NewProc("CreateMutexW")
 	procCreateEventW                  = kernel32.NewProc("CreateEventW")

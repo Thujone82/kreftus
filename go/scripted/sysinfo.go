@@ -142,6 +142,24 @@ func (m *SystemMonitor) loop() {
 	}
 }
 
+// PeekSnapshot returns the latest cached system metrics without waking the 5-second background sampler.
+// If no sample has ever been taken yet, it takes a single baseline sample.
+func (m *SystemMonitor) PeekSnapshot() SystemMetrics {
+	m.mu.Lock()
+	empty := m.latest.SampledAt == 0
+	m.mu.Unlock()
+	if empty {
+		m.sampleOnce()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.latest
+	hist := make([]SystemHistoryPoint, len(m.history))
+	copy(hist, m.history)
+	out.History = hist
+	return out
+}
+
 // Snapshot returns the most recent local system metrics, sampling immediately if stale.
 func (m *SystemMonitor) Snapshot() SystemMetrics {
 	m.mu.Lock()

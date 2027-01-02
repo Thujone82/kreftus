@@ -119,3 +119,57 @@ func TestLocalServerAuthAndState(t *testing.T) {
 		t.Fatalf("expected 200 for /api/keychain/keys, got %d", kcResp.StatusCode)
 	}
 }
+
+func TestScriptMetadataCacheAndSystemMetricsDetection(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveScript("plain.js", "// First description\r\nconst w = new ListWidget();\r\nScript.setWidget(w);\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	list1, err := st.ListScripts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found string
+	for _, s := range list1 {
+		if s.Name == "plain.js" {
+			found = s.Description
+		}
+	}
+	if found != "First description" {
+		t.Fatalf("expected cached description 'First description', got %q", found)
+	}
+
+	// Updating script with different size/content must invalidate cached description.
+	if _, err := st.SaveScript("plain.js", "// Updated description text\r\nconst w = new ListWidget();\r\nScript.setWidget(w);\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	list2, err := st.ListScripts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found = ""
+	for _, s := range list2 {
+		if s.Name == "plain.js" {
+			found = s.Description
+		}
+	}
+	if found != "Updated description text" {
+		t.Fatalf("expected invalidated description 'Updated description text', got %q", found)
+	}
+
+	if scriptUsesSystemMetrics("const w = new ListWidget();") {
+		t.Fatal("expected plain script not to trigger system metrics")
+	}
+	if !scriptUsesSystemMetrics("const m = System.metrics();") {
+		t.Fatal("expected System.metrics() script to trigger system metrics")
+	}
+
+	mon := NewSystemMonitor()
+	snap := mon.PeekSnapshot()
+	if !snap.OK || snap.CPUCores <= 0 || !mon.lastQueried.IsZero() {
+		t.Fatalf("expected PeekSnapshot to return valid metrics without waking lastQueried: %+v lastQueried=%v", snap, mon.lastQueried)
+	}
+}

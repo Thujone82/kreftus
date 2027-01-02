@@ -87,6 +87,15 @@ func (s *LocalServer) PreviewURL(scriptName, sizeFormat, param string) string {
 	)
 }
 
+func scriptUsesSystemMetrics(src string) bool {
+	return strings.Contains(src, "System.") ||
+		strings.Contains(src, "systemMetrics") ||
+		strings.Contains(src, "Device.name") ||
+		strings.Contains(src, "batteryLevel") ||
+		strings.Contains(src, "isCharging") ||
+		strings.Contains(src, "isFullyCharged")
+}
+
 func (s *LocalServer) checkAuth(r *http.Request) bool {
 	got := r.Header.Get("X-Scripted-Token")
 	if got == "" {
@@ -708,6 +717,7 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 		}
 		cards := make([]cardPayload, 0, len(sourceItems))
 		firstSrc, firstErr := "", ""
+		usesSysInfo := false
 		for i, it := range sourceItems {
 			src, err := s.ctrl.store.ReadScript(it.ScriptName)
 			errStr := ""
@@ -718,6 +728,9 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 				firstSrc = src
 				firstErr = errStr
 			}
+			if !usesSysInfo && scriptUsesSystemMetrics(src) {
+				usesSysInfo = true
+			}
 			cards = append(cards, cardPayload{
 				Item:         it,
 				ScriptSource: src,
@@ -727,6 +740,12 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 		sw, sh, sc := 1920, 1080, 1.0
 		if s.ctrl.host != nil {
 			sw, sh, sc = s.ctrl.host.ScreenMetrics()
+		}
+		var sysSnap SystemMetrics
+		if usesSysInfo {
+			sysSnap = s.ctrl.sysmon.Snapshot()
+		} else {
+			sysSnap = s.ctrl.sysmon.PeekSnapshot()
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"widget":       cfg,
@@ -740,7 +759,7 @@ func (s *LocalServer) handleWidgetSubroute(w http.ResponseWriter, r *http.Reques
 			"scriptSource": firstSrc,
 			"scriptErr":    firstErr,
 			"cards":        cards,
-			"sysinfo":      s.ctrl.sysmon.Snapshot(),
+			"sysinfo":      sysSnap,
 		})
 
 	case "result":

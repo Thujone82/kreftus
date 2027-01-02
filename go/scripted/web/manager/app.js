@@ -931,7 +931,7 @@
     renderKeychainKeys();
 
     const arch = state.buildArch || "win";
-    $("upd-current-ver").textContent = `v${state.appVersion || "1.3.0"} (${arch})`;
+    $("upd-current-ver").textContent = `v${state.appVersion || "1.3.1"} (${arch})`;
     const rawSha = (state.buildCommit || "dev").trim();
     const shortSha = rawSha === "dev" ? "dev" : rawSha.slice(0, 7);
     const bt = fmtShortDate(state.buildTime);

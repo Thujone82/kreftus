@@ -13,13 +13,20 @@ import (
 	"time"
 )
 
+type cachedScriptDesc struct {
+	size    int64
+	modNano int64
+	desc    string
+}
+
 // Store manages portable JSON persistence for widgets, settings, profiles, scripts, and sandboxed FileManager files.
 type Store struct {
-	mu       sync.Mutex
-	dir      string
-	widgets  []WidgetConfig
-	profiles []LayoutProfile
-	settings Settings
+	mu        sync.Mutex
+	dir       string
+	widgets   []WidgetConfig
+	profiles  []LayoutProfile
+	settings  Settings
+	descCache map[string]cachedScriptDesc
 }
 
 // NewStore resolves the storage directory (portable next to executable, falling back
@@ -1055,7 +1062,8 @@ func (s *Store) ListScripts() ([]ScriptInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []ScriptInfo
+	out := make([]ScriptInfo, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".js") {
 			continue
@@ -1064,14 +1072,40 @@ func (s *Store) ListScripts() ([]ScriptInfo, error) {
 		if err != nil {
 			continue
 		}
-		desc := readScriptDescription(filepath.Join(s.ScriptsDir(), e.Name()))
+		name := e.Name()
+		seen[name] = struct{}{}
+		modNano := info.ModTime().UnixNano()
+		sz := info.Size()
+
+		s.mu.Lock()
+		cached, ok := s.descCache[name]
+		s.mu.Unlock()
+		var desc string
+		if ok && cached.size == sz && cached.modNano == modNano {
+			desc = cached.desc
+		} else {
+			desc = readScriptDescription(filepath.Join(s.ScriptsDir(), name))
+			s.mu.Lock()
+			if s.descCache == nil {
+				s.descCache = make(map[string]cachedScriptDesc, len(entries))
+			}
+			s.descCache[name] = cachedScriptDesc{size: sz, modNano: modNano, desc: desc}
+			s.mu.Unlock()
+		}
 		out = append(out, ScriptInfo{
-			Name:        e.Name(),
-			Size:        info.Size(),
+			Name:        name,
+			Size:        sz,
 			Modified:    info.ModTime(),
 			Description: desc,
 		})
 	}
+	s.mu.Lock()
+	for k := range s.descCache {
+		if _, ok := seen[k]; !ok {
+			delete(s.descCache, k)
+		}
+	}
+	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})

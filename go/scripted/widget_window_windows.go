@@ -49,6 +49,7 @@ type widgetWindow struct {
 	lastEffectiveLock bool
 	pendingRefresh    bool
 	surfaceGen        uint64
+	hibernateGen      uint64
 
 	dragActive       bool
 	dragOriginCursor winPoint
@@ -72,8 +73,19 @@ func closeChromium(c *edge.Chromium) {
 	if ctrl := c.GetController(); ctrl != nil {
 		ctrlPtr := unsafe.Pointer(ctrl)
 		vtbl := (*[26]uintptr)(unsafe.Pointer(*(*uintptr)(ctrlPtr)))
-		_, _, _ = syscall.SyscallN(vtbl[24], uintptr(ctrlPtr)) // ICoreWebView2Controller::Close
-		_, _, _ = syscall.SyscallN(vtbl[2], uintptr(ctrlPtr))  // IUnknown::Release
+		var wvPtr uintptr
+		hr, _, _ := syscall.SyscallN(vtbl[25], uintptr(ctrlPtr), uintptr(unsafe.Pointer(&wvPtr))) // GetCoreWebView2 (+1 temp ref)
+		_, _, _ = syscall.SyscallN(vtbl[24], uintptr(ctrlPtr))                                    // ICoreWebView2Controller::Close
+		if int32(hr) >= 0 && wvPtr != 0 {
+			// Release temp GetCoreWebView2 ref plus the 2 refs retained by go-webview2's CreateCoreWebView2ControllerCompleted.
+			releaseCOM(unsafe.Pointer(wvPtr))
+			releaseCOM(unsafe.Pointer(wvPtr))
+			releaseCOM(unsafe.Pointer(wvPtr))
+		}
+		_, _, _ = syscall.SyscallN(vtbl[2], uintptr(ctrlPtr)) // IUnknown::Release (controller ref retained by go-webview2)
+	}
+	if env := c.Environment(); env != nil {
+		releaseCOM(unsafe.Pointer(env)) // IUnknown::Release (environment ref retained by go-webview2)
 	}
 }
 
@@ -104,8 +116,16 @@ func postWebMessage(c *edge.Chromium, msg string) bool {
 // iidICoreWebView2_3 = {A0D6DF20-3B92-416D-AA0C-437A9C727857}
 var iidICoreWebView2_3 = comGUID{0xA0D6DF20, 0x3B92, 0x416D, [8]byte{0xAA, 0x0C, 0x43, 0x7A, 0x9C, 0x72, 0x78, 0x57}}
 
-func queryWebView2_3(c *edge.Chromium) uintptr {
-	if c == nil {
+// iidICoreWebView2_19 = {6921F954-79B0-437F-A997-C85811897C68}
+var iidICoreWebView2_19 = comGUID{0x6921F954, 0x79B0, 0x437F, [8]byte{0xA9, 0x97, 0xC8, 0x58, 0x11, 0x89, 0x7C, 0x68}}
+
+const (
+	webViewMemoryTargetNormal = 0
+	webViewMemoryTargetLow    = 1
+)
+
+func queryWebViewInterface(c *edge.Chromium, iid *comGUID) uintptr {
+	if c == nil || iid == nil {
 		return 0
 	}
 	ctrl := c.GetController()
@@ -122,12 +142,32 @@ func queryWebView2_3(c *edge.Chromium) uintptr {
 	defer releaseCOM(unsafe.Pointer(wvPtr))
 
 	wvVtbl := (*[3]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wvPtr))))
-	var wv3 uintptr
-	hrQ, _, _ := syscall.SyscallN(wvVtbl[0], wvPtr, uintptr(unsafe.Pointer(&iidICoreWebView2_3)), uintptr(unsafe.Pointer(&wv3)))
-	if int32(hrQ) < 0 || wv3 == 0 {
+	var out uintptr
+	hrQ, _, _ := syscall.SyscallN(wvVtbl[0], wvPtr, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&out)))
+	if int32(hrQ) < 0 || out == 0 {
 		return 0
 	}
-	return wv3
+	return out
+}
+
+func queryWebView2_3(c *edge.Chromium) uintptr {
+	return queryWebViewInterface(c, &iidICoreWebView2_3)
+}
+
+// setWebViewMemoryTarget sets ICoreWebView2_19::MemoryUsageTargetLevel (vtable slot 120).
+// Low (1) keeps JS timers, network requests, and live widget rendering active while trimming Blink/V8 caches.
+func setWebViewMemoryTarget(c *edge.Chromium, low bool) {
+	wv19 := queryWebViewInterface(c, &iidICoreWebView2_19)
+	if wv19 == 0 {
+		return
+	}
+	defer releaseCOM(unsafe.Pointer(wv19))
+	level := uintptr(webViewMemoryTargetNormal)
+	if low {
+		level = uintptr(webViewMemoryTargetLow)
+	}
+	vtbl := (*[121]uintptr)(unsafe.Pointer(*(*uintptr)(unsafe.Pointer(wv19))))
+	_, _, _ = syscall.SyscallN(vtbl[120], wv19, level) // ICoreWebView2_19::put_MemoryUsageTargetLevel
 }
 
 func suspendWebView(c *edge.Chromium) {
@@ -201,6 +241,16 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 	ww.cfg = w
 
 	if !shouldShow {
+		// If explicitly hidden (widget disabled or global "Hide All Widgets"), tear down immediately
+		// so WebView2 processes can release 100% of DOM/canvas memory (and exit completely when all are hidden).
+		if !w.Visible || h.ctrl.store.GetSettings().AllWidgetsHidden {
+			ww.destroy()
+			delete(h.widgets, w.ID)
+			h.scheduleMemoryTrim(1500 * time.Millisecond)
+			return
+		}
+		// Widget belongs to another Virtual Desktop: hide immediately for instant back-and-forth desktop
+		// switching, then hibernate (destroy WebView2) if that desktop remains inactive for 20s.
 		if ww.chromium != nil {
 			_ = ww.chromium.Hide()
 			if !ww.suspended {
@@ -209,8 +259,25 @@ func (h *winHost) createOrUpdateWidgetUI(w WidgetConfig) {
 			}
 		}
 		_, _, _ = procShowWindow.Call(ww.hwnd, swHide)
+		ww.hibernateGen++
+		gen := ww.hibernateGen
+		wid := w.ID
+		time.AfterFunc(20*time.Second, func() {
+			h.dispatchUI(func() {
+				cur, ok := h.widgets[wid]
+				if !ok || cur != ww || cur.hwnd == 0 || cur.hibernateGen != gen {
+					return
+				}
+				if !h.shouldShowWidgetOnCurrentDesktop(cur.cfg) {
+					cur.destroy()
+					delete(h.widgets, wid)
+					h.scheduleMemoryTrim(1500 * time.Millisecond)
+				}
+			})
+		})
 		return
 	}
+	ww.hibernateGen++
 
 	// Update geometry if size or position changed from Manager/Reset
 	var curRect winRect
@@ -354,6 +421,7 @@ func (h *winHost) spawnWidgetWindow(w WidgetConfig) (*widgetWindow, error) {
 			releaseCOM(unsafe.Pointer(ctrl2))
 		}
 	}
+	setWebViewMemoryTarget(chromium, true)
 
 	_ = chromium.Show()
 	chromium.Resize()

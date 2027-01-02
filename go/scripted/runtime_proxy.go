@@ -27,24 +27,29 @@ const maxProxyResponseBytes = 25 * 1024 * 1024 // 25 MiB
 var (
 	defaultProxyTransport = &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          8,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		ForceAttemptHTTP2:     true,
 	}
 	insecureProxyTransport = &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          8,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		ForceAttemptHTTP2:     true,
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 	}
 )
+
+func closeIdleProxyConnections() {
+	defaultProxyTransport.CloseIdleConnections()
+	insecureProxyTransport.CloseIdleConnections()
+}
 
 // ProxyMultipartPart describes a single multipart/form-data field or file uploaded via Scriptable's Request API.
 type ProxyMultipartPart struct {

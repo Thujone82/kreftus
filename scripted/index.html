@@ -61,7 +61,7 @@
                     </td>
                     <td class="project-text-cell">
                         <div>
-                            <h2>Scripted v1.3.0</h2>
+                            <h2>Scripted v1.3.1</h2>
                             <p>
                                 <b>Scripted</b> is a lightweight Windows desktop application written in Go (with zero console window and Microsoft Edge WebView2) that brings iOS <a href="https://docs.scriptable.app/" target="_blank" rel="noopener noreferrer">Scriptable</a> JavaScript widgets to your desktop. Run standalone <code>.js</code> scripts in chromeless desktop widgets and swipeable multi-script <b>Smart Stacks</b> managed from a clean system tray app.
                             </p>
@@ -77,7 +77,7 @@
                             <p class="readme-link">↳ <a href="../go/scripted/README.html">README</a></p>
                             <h3>Features</h3>
                             <ul>
-                                <li><b>System Tray Resident &amp; Explorer-Restart Recovery:</b> Zero-console Windows GUI app (<code>-H=windowsgui</code>) with single-instance guard, automatic <code>TaskbarCreated</code> tray icon restoration, WebView2 <code>TrySuspend</code> memory savings when hidden, and passive daily update checks with tray badge</li>
+                                <li><b>System Tray Resident, Ultra-Low Memory &amp; Explorer-Restart Recovery:</b> Zero-console Windows GUI app (<code>-H=windowsgui</code>) with single-instance guard, shared single-renderer WebView2 architecture with low-memory target mode, Manager WebView teardown on close, inactive Virtual Desktop hibernation, automatic <code>TaskbarCreated</code> tray icon restoration, and passive daily update checks with tray badge</li>
                                 <li><b>Smart Stacks:</b> Combine multiple scripts or parameterized cards inside a single WebView2 widget with 60fps vertical/horizontal swiping, mouse wheel cycling, auto-hiding page dots, interval rotation, time-of-day windows, and script-driven <code>widget.relevance</code> priority alerts</li>
                                 <li><b>Live Magnetic Snapping, Click-Through &amp; Multi-Monitor Resilience:</b> Cursor-anchored 18 px live magnetic alignment snapping (cyan rim feedback, <code>Shift</code> bypass), 8-edge dynamic-stretch resizing, Click-Through (Ghost mode), per-Virtual-Desktop isolation, <code>WM_DISPLAYCHANGE</code> off-screen recovery, per-monitor DPI scaling, and live dark/light theme sync</li>
                                 <li><b>Interactive <code>scriptable://</code> &amp; <code>scripted://</code> Actions + Widget Peek:</b> Cross-platform live buttons, tabs, and stack controls via <code>Script.actionURL()</code> and <code>args.queryParameters</code>; press <code>Ctrl+Alt+W</code> anytime to float widgets above open apps</li>
